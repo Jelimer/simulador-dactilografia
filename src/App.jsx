@@ -1,428 +1,20 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, Suspense, lazy } from 'react';
 import storageService from './services/storage/storageService';
 import ErrorBoundary from './components/ErrorBoundary.jsx';
 import EvolutionCharts from './components/EvolutionCharts.jsx';
+import { LEGAL_TEXTS } from './constants/legalTexts.js';
+import { TRAINING_LESSONS, KEYBOARD_ROWS, getFingerForKey } from './constants/trainingLessons.js';
+import { playTypingSound } from './services/audio/typingAudio.js';
+import { createAmbientTyping } from './services/audio/ambientAudio.js';
+import { evaluateTyping } from './services/evaluation/typingEvaluator.js';
 import { 
     Play, RotateCcw, CheckCircle, Clock, User, Users, BookOpen, Settings,
     Star, Volume2, VolumeX, Award, ArrowLeft, History, Eye, Trash,
-    Search, Coffee, Keyboard, HelpCircle, Bold, Italic, Underline,
-    AlignLeft, AlignCenter, AlignRight, AlignJustify, Highlighter, Save, FileText, Sun, Moon,
-    Menu, X, Printer, Download, Flame, Zap, Edit3, ZoomIn, ZoomOut, AlertTriangle, Plus, FilePlus
+    Search, Coffee, Keyboard, Sun, Moon,
+    Menu, X, Printer, Flame, Zap, Edit3, AlertTriangle, Plus, FilePlus
 } from 'lucide-react';
 
-// ==========================================
-// AUDIO SYNTH GENERATOR (Sin archivos externos para evitar CSP/errores)
-// ==========================================
-let globalAudioCtx = null;
-
-const playTypingSound = (isCorrect, isMuted) => {
-    if (isMuted) return;
-    try {
-        const AudioContext = window.AudioContext || window.webkitAudioContext;
-        if (!AudioContext) return;
-        
-        if (!globalAudioCtx) {
-            globalAudioCtx = new AudioContext();
-        }
-        const ctx = globalAudioCtx;
-
-        if (ctx.state === 'suspended') {
-            ctx.resume().catch(() => {});
-        }
-        
-        if (isCorrect) {
-            // Sonido de máquina de escribir física / teclado mecánico sutil ("Click")
-            const osc = ctx.createOscillator();
-            const gain = ctx.createGain();
-            
-            osc.type = 'triangle';
-            osc.frequency.setValueAtTime(1200, ctx.currentTime);
-            osc.frequency.exponentialRampToValueAtTime(180, ctx.currentTime + 0.04);
-            
-            gain.gain.setValueAtTime(0.04, ctx.currentTime);
-            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.04);
-            
-            osc.connect(gain);
-            gain.connect(ctx.destination);
-            osc.start();
-            osc.stop(ctx.currentTime + 0.04);
-        } else {
-            // Sonido sordo / error de pulsación ("Buzzer" bajo)
-            const osc = ctx.createOscillator();
-            const gain = ctx.createGain();
-            
-            osc.type = 'sawtooth';
-            osc.frequency.setValueAtTime(160, ctx.currentTime);
-            osc.frequency.linearRampToValueAtTime(80, ctx.currentTime + 0.12);
-            
-            gain.gain.setValueAtTime(0.07, ctx.currentTime);
-            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.12);
-            
-            osc.connect(gain);
-            gain.connect(ctx.destination);
-            osc.start();
-            osc.stop(ctx.currentTime + 0.12);
-        }
-    } catch (e) {
-        // Silencioso si el navegador bloquea AudioContext temporalmente
-    }
-};
-
-// ==========================================
-// AMBIENT TYPING SOUND - Simula otras personas escribiendo en la sala
-// ==========================================
-const createAmbientTyping = () => {
-    let ctx = null;
-    let timeouts = [];
-    let running = false;
-    let resumeListener = null;
-
-    const playClick = () => {
-        if (!running || !ctx || ctx.state === 'closed') return;
-        try {
-            if (ctx.state === 'suspended') {
-                ctx.resume();
-            }
-
-            const now = ctx.currentTime;
-
-            // 1. CLICK DE ALTA FRECUENCIA (El contacto inicial metálico/plástico)
-            const clickSize = Math.floor(ctx.sampleRate * 0.015);
-            const clickBuffer = ctx.createBuffer(1, clickSize, ctx.sampleRate);
-            const clickData = clickBuffer.getChannelData(0);
-            for (let i = 0; i < clickSize; i++) {
-                clickData[i] = (Math.random() * 2 - 1) * Math.exp(-i / (clickSize * 0.08));
-            }
-            const clickSource = ctx.createBufferSource();
-            clickSource.buffer = clickBuffer;
-            clickSource.playbackRate.value = 0.85 + Math.random() * 0.3;
-
-            const clickFilter = ctx.createBiquadFilter();
-            clickFilter.type = 'highpass';
-            clickFilter.frequency.value = 2800 + Math.random() * 1200;
-
-            const clickGain = ctx.createGain();
-            clickGain.gain.setValueAtTime(0.02 + Math.random() * 0.03, now);
-            clickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.012);
-
-            clickSource.connect(clickFilter);
-            clickFilter.connect(clickGain);
-            clickGain.connect(ctx.destination);
-
-            // 2. CLACK DE BAJA FRECUENCIA (El golpe de la tecla en el fondo del teclado)
-            const osc = ctx.createOscillator();
-            const oscGain = ctx.createGain();
-            
-            osc.type = 'triangle';
-            const baseFreq = 140 + Math.random() * 150;
-            osc.frequency.setValueAtTime(baseFreq, now);
-            osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.45, now + 0.03);
-
-            const oscFilter = ctx.createBiquadFilter();
-            oscFilter.type = 'bandpass';
-            oscFilter.frequency.value = 900 + Math.random() * 700;
-            oscFilter.Q.value = 0.8 + Math.random() * 0.6;
-
-            oscGain.gain.setValueAtTime(0.05 + Math.random() * 0.06, now);
-            oscGain.gain.exponentialRampToValueAtTime(0.001, now + 0.03);
-
-            osc.connect(oscFilter);
-            oscFilter.connect(oscGain);
-            oscGain.connect(ctx.destination);
-
-            clickSource.start(now);
-            osc.start(now);
-            osc.stop(now + 0.035);
-        } catch (e) {}
-    };
-
-    const scheduleTypist = (avgDelay) => {
-        const next = () => {
-            if (!running) return;
-            const delay = avgDelay * (0.35 + Math.random() * 1.3);
-            const t = setTimeout(() => {
-                if (!running) return;
-                playClick();
-                
-                // Ráfagas ocasionales de tipeo rápido (dobles clics)
-                if (Math.random() > 0.6) {
-                    const burst = 1 + Math.floor(Math.random() * 2);
-                    for (let i = 0; i < burst; i++) {
-                        const bt = setTimeout(() => { 
-                            if (running) playClick(); 
-                        }, (i + 1) * (35 + Math.random() * 45));
-                        timeouts.push(bt);
-                    }
-                }
-                next();
-            }, delay);
-            timeouts.push(t);
-        };
-        next();
-    };
-
-    return {
-        start() {
-            if (running) return;
-            running = true;
-            
-            const AudioContext = window.AudioContext || window.webkitAudioContext;
-            ctx = new AudioContext();
-
-            const resumeAudio = () => {
-                if (ctx && ctx.state === 'suspended') {
-                    ctx.resume().catch(() => {});
-                }
-            };
-
-            // Intentar reanudar de inmediato
-            resumeAudio();
-
-            // Registrar listeners para reanudar el audio con la primera interacción del usuario
-            resumeListener = resumeAudio;
-            window.addEventListener('keydown', resumeListener, { passive: true });
-            window.addEventListener('click', resumeListener, { passive: true });
-
-            // Simular 10 personas escribiendo con distintas velocidades
-            scheduleTypist(120); // Persona 1 (Rápido)
-            scheduleTypist(155); // Persona 2
-            scheduleTypist(190); // Persona 3 (Medio-rápido)
-            scheduleTypist(225); // Persona 4
-            scheduleTypist(260); // Persona 5 (Medio)
-            scheduleTypist(300); // Persona 6
-            scheduleTypist(340); // Persona 7 (Medio-lento)
-            scheduleTypist(380); // Persona 8
-            scheduleTypist(430); // Persona 9 (Lento)
-            scheduleTypist(500); // Persona 10 (Muy lento / constante)
-        },
-        stop() {
-            running = false;
-            timeouts.forEach(t => clearTimeout(t));
-            timeouts = [];
-            
-            if (resumeListener) {
-                window.removeEventListener('keydown', resumeListener);
-                window.removeEventListener('click', resumeListener);
-                resumeListener = null;
-            }
-
-            if (ctx && ctx.state !== 'closed') { 
-                try { 
-                    ctx.close(); 
-                } catch(e) {} 
-            }
-            ctx = null;
-        }
-    };
-};
-
-// ==========================================
-// 1. DATOS DEL SIMULADOR JUDICIAL
-// ==========================================
-const LEGAL_TEXTS = [
-    {
-        id: 1,
-        title: "Constitución Provincial (Corrientes) - Art. 41 y ss.",
-        content: "Artículo 41.- Las disposiciones de este Título serán aplicables a todo el personal judicial comprendiéndose en esta denominación los Magistrados, Funcionarios, Secretarios, Técnicos Profesionales, empleados administrativos y personal de servicio y maestranza de todas las reparticiones dependientes del Poder Judicial de la Provincia, con las excepciones que en cada caso se determine."
-    },
-    {
-        id: 2,
-        title: "Código Civil y Comercial - Obligaciones",
-        content: "Artículo 724.- Obligación. La obligación es una relación jurídica en virtud de la cual el acreedor tiene el derecho a exigir del deudor una prestación destinada a satisfacer un interés lícito y, ante el incumplimiento, a obtener forzadamente la satisfacción de dicho interés."
-    },
-    {
-        id: 3,
-        title: "Acuerdo Nº 20/24 (Punto 14º) - Bus Federal de Justicia",
-        content: "DECIMO CUARTO: Visto: El Expte. 09-E-1374-2023, donde se propone la actualización del \"Convenio de Comunicación Electrónica Interjurisdiccional\"; su \"Protocolo Técnico\" y la implementación del sistema Bus Federal de Justicia para el envío y recepción de comunicaciones interjurisdiccionales; Y CONSIDERANDO: Que por Acuerdo Nº 17/16, de fecha 23 de junio de 2016, punto 7º, se dispuso la adhesión del Poder Judicial de la Provincia de Corrientes, a la \"Actualización del Convenio de Comunicación Electrónica Interjurisdiccional\" y su \"Protocolo Técnico\", propuesto por la Junta Federal de Cortes y Superiores Tribunales de Justicia de las Provincias Argentinas y Ciudad Autónoma de Buenos Aires (JU.FE.JUS.). Con posterioridad, en fecha 2 de junio de 2023, la JU.FE.JUS. dispuso actualizar el Convenio de Comunicación Electrónica Interjurisdiccional y su Protocolo Técnico, a fin de incorporar una solución tecnológica denominada \"Bus Federal de Justicia\", que, entre otras funciones, permitirá una comunicación y un intercambio ágil y seguro de documental, de forma electrónica, entre todos los organismos integrados a dicha plataforma, sin necesidad de establecer canales individuales, evitando así múltiples desarrollos redundantes; brindar seguridad transaccional; integración sencilla con los sistemas de los organismos usuarios; posibilidad de integrar con los mecanismos de autenticación de cada organismo; certificación mediante función Escribano Digital y registro preciso y seguro de las transacciones integrado implementaciones de Blockchain. Que el Poder Judicial de la Provincia está en condiciones técnicas de unirse e implementar el Bus Federal de Justicia, dado que ya se han realizado las tareas de instalación de los componentes requeridos para su funcionamiento. Por ello y oído el Sr. Fiscal General; SE RESUELVE: 1º) Adherir a la \"Actualización del Convenio de Comunicación Electrónica Interjurisdiccional\" y su \"Protocolo Técnico\" que como Anexo forma parte del presente. 2º) Designar como referentes para la implementación, administración y funcionamiento de la plataforma Bus Federal de Justicia, a las Dras. Mirta Allende y María Andrea Ferreira. 3º) Hacer saber la presente a la Junta Federal de Cortes y Superiores Tribunales de Justicia de las Provincias Argentinas y Ciudad Autónoma de Buenos Aires. 4º) Publicar en la página web del Poder Judicial para su difusión."
-    },
-    {
-        id: 4,
-        title: "Acuerdo Nº 27/25 (Punto 13º) - Cédulas y Mandamientos",
-        content: "DECIMO TERCERO: Visto: Que por Acuerdo Nº 20/24, punto 14º, el Poder Judicial de Corrientes adhirió a la \"Actualización del Convenio de Comunicación Electrónica Interjurisdiccional\" y su \"Protocolo Técnico\" con el fin de incorporar progresivamente las tecnologías en las comunicaciones jurisdiccionales a través del Bus Federal de Justicia. Considerando: Que el Bus Federal de Justicia permite un intercambio ágil y seguro de documentos de forma electrónica entre los poderes judiciales adheridos. A tal fin, se dispuso que la Mesa Receptora Informatizada de Expedientes de la Primera Circunscripción sería el único órgano en toda la provincia encargado de la recepción y envío de documentos electrónicos a través del Bus Federal de Justicia. Que a fin de optimizar la comunicación interjurisdiccional y brindar mayor eficiencia en la tramitación de cédulas y mandamientos, se hace necesaria la modificación de los circuitos operativos actuales. Esto permitirá una gestión más eficiente y una mejor trazabilidad de las notificaciones, cumpliendo con los objetivos del Convenio de Comunicación Electrónica Interjurisdiccional. Por todo ello y oído el Sr. Fiscal General; SE RESUELVE: 1º) Disponer a partir del 01 de octubre de 2025, la modificación de los circuitos operativos internos de recepción y envíos de Cédulas y Mandamientos Ley Convenio 22.172 a través de la plataforma del Bus Federal de Justicia. 2º) Ordenar el registro de alta para la Dirección General de Mandamientos y Notificaciones como nuevo organismo de la provincia de Corrientes en la plataforma Bus Federal. 3º) Establecer que a partir de la implementación de este nuevo circuito, la Dirección General de Mandamientos y Notificaciones será el único organismo encargado de recibir y enviar cédulas y mandamientos Ley Nº 22172 a través de la plataforma Bus Federal. 4º) Mantener el circuito operativo de la Mesa Receptora Informatizada de Expedientes exclusivamente para la recepción y envío de oficios Ley 22172 a través de la plataforma Bus Federal. 5º) Establecer que los juzgados y tribunales de toda la provincia enviarán y recibirán los oficios, cédulas y mandamientos Ley 22172 a la Mesa Receptora Informatizada y/o a la Dirección General de Mandamientos y Notificaciones -según corresponda- a través de la plataforma Forum."
-    }
-];
-
-// Lógica de evaluación del simulador
-const normalizeWord = (word) => word.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-const removePunctuation = (word) => word.replace(/[.,;!?()\-]/g, '');
-
-const evaluateTyping = (originalText, typedText) => {
-    const origWords = originalText.trim().split(/\s+/).filter(w => w.length > 0);
-    const typedWords = typedText.trim().split(/\s+/).filter(w => w.length > 0);
-    let correct = 0, minorErrors = 0, majorErrors = 0, omitted = 0;
-    const evaluatedOrig = [], evaluatedTyped = [];
-    let oIdx = 0, tIdx = 0;
-
-    while (oIdx < origWords.length || tIdx < typedWords.length) {
-        const oWord = origWords[oIdx];
-        const tWord = typedWords[tIdx];
-
-        if (!tWord && oWord) {
-            omitted++; evaluatedOrig.push({ text: oWord, status: 'omitted' }); oIdx++;
-        } else if (!oWord && tWord) {
-            majorErrors++; evaluatedTyped.push({ text: tWord, status: 'extra' }); tIdx++;
-        } else {
-            if (oWord === tWord) {
-                correct++; evaluatedOrig.push({ text: oWord, status: 'correct' }); evaluatedTyped.push({ text: tWord, status: 'correct' }); oIdx++; tIdx++;
-            } else {
-                const cleanO = removePunctuation(oWord);
-                const cleanT = removePunctuation(tWord);
-                const normO = normalizeWord(oWord);
-                const normT = normalizeWord(tWord);
-
-                if (oWord.toLowerCase() === tWord.toLowerCase() || normO === normT || (cleanO === cleanT && cleanO.length > 0)) {
-                    minorErrors++; evaluatedOrig.push({ text: oWord, status: 'minor' }); evaluatedTyped.push({ text: tWord, status: 'minor' }); oIdx++; tIdx++;
-                } else {
-                    if (oIdx + 1 < origWords.length && origWords[oIdx + 1] === tWord) {
-                        omitted++; evaluatedOrig.push({ text: oWord, status: 'omitted' }); oIdx++;
-                    } else if (tIdx + 1 < typedWords.length && typedWords[tIdx + 1] === oWord) {
-                        majorErrors++; evaluatedTyped.push({ text: tWord, status: 'extra' }); tIdx++;
-                    } else {
-                        majorErrors++; evaluatedOrig.push({ text: oWord, status: 'major' }); evaluatedTyped.push({ text: tWord, status: 'major' }); oIdx++; tIdx++;
-                    }
-                }
-            }
-        }
-    }
-    const accountedWords = correct + (minorErrors * 0.5);
-    return { totalWords: origWords.length, enteredWords: typedWords.length, correct, minorErrors, majorErrors, omitted, accountedWords, evaluatedOrig, evaluatedTyped };
-};
-
-// ==========================================
-// 2. DATOS DE ENTRENAMIENTO (TypingClub style)
-// ==========================================
-const TRAINING_LESSONS = [
-    // Fila guía
-    { id: 1, title: 'Introducción', text: 'f j f j ff jj f j f j ff jj', section: 'Fila guía' },
-    { id: 2, title: 'Teclas f & j', text: 'ffffjjjjffffjjjjffjjffjjfjjfjf', section: 'Fila guía' },
-    { id: 3, title: 'Barra de espacio', text: 'f f j j ff ff jj jj fj jf ff jj', section: 'Fila guía' },
-    { id: 4, title: 'Revisión f & j', text: 'ffff jjjj ff jj fff jjj fj fj jjf ffj fff jjj ffj jjf fjfj fffj jjjf ffjj ff jj ffff', section: 'Fila guía' },
-    { id: 5, title: 'Teclas d & k', text: 'ddddkkkkddddkkkkddkkddkkdkdkkdkd', section: 'Fila guía' },
-    { id: 6, title: 'Revisión d & k', text: 'dd kk dk dk kd kd ddd kkd ddk dkk kkdd ddkk dddd kkkk ddkk kkdd kdd kddd dk kk', section: 'Fila guía' },
-    { id: 7, title: 'Práctica d & k', text: 'ffff ddd jjjj kkkk df df jk jk jjj fff ddff jjkk kkdd fdfd jkjk dfjk dfjk kkdd jkjk dfdf dfjj jjfd', section: 'Fila guía' },
-    // 8: Juego fjdk - omitido
-    { id: 9, title: 'Teclas s & l', text: 'ssssllllssssllllssllssllslsllsls', section: 'Fila guía' },
-    { id: 10, title: 'Revisión s & l', text: 'll ss ssll slsl lsssl slls lsll ssl llss ssll slsl llsslsll ssl ssll slsl lsll ll', section: 'Fila guía' },
-    { id: 11, title: 'Práctica s & l', text: 'jj ff kk dd ll ssssd df fj jk kl sdfsk dl ks jf kd lslfl kl js kd jf sdfllk kkj jjf', section: 'Fila guía' },
-    { id: 12, title: 'Teclas a & ñ', text: 'aaaaññññaaaaññññaaññaaññañaññaña', section: 'Fila guía' },
-    { id: 13, title: 'Revisión a & ñ', text: 'aa ññ ññaa ñaña aññña ñaañ añaa ññaaaññ ññaa ñaña aaññañaa ñña ññaa ñaña', section: 'Fila guía' },
-    { id: 14, title: 'Primeras 8 teclas', text: 'las alas las ñañas lasas kasas fasas fañas kañas dañas laña saña salsa falsa kala sañas', section: 'Fila guía' },
-    // 15: Juego Las primeras 8 - omitido
-    { id: 16, title: 'Fila guía: Izquierda', text: 'dad dada ad ada adad sad sada dasad fas fasd dada affa fada fasa saf fdds asdf', section: 'Fila guía' },
-    { id: 17, title: 'Fila guía: Derecha', text: 'jk jk ññjl jlkj ñjk lkjj jjññ lkjj lkjj lkñjñ jklñ jjkk lkj jjkk lkjj ñkñj jjñj jl jk kj klj lkj kñj', section: 'Fila guía' },
-    { id: 18, title: 'Teclas g & h', text: 'gggghhhhgggghhhhgghhgghhghghhgh', section: 'Fila guía' },
-    { id: 19, title: 'Revisión g & h', text: 'gg hh hhgg hghg ghhhg hggh ghgg hhggghhh hhgg hghg gghhghgg hhg hhgg hghg', section: 'Fila guía' },
-    { id: 20, title: 'Práctica g & h', text: 'glag glass gag had ñaha gal laña saña gaf hah haha gaga gaña faña hasha shash', section: 'Fila guía' },
-    { id: 21, title: 'Revisión: Fila guía', text: 'hala hafa gafa kaja kaha laja falaha jalaka dajala jala sala kala lala saja gala gaga galaja', section: 'Fila guía' },
-    { id: 22, title: 'Práctica Integral', text: 'las alas gala salsa falsa saña daña laña hala jala sala kala laja saja falaha galaja flash dash slash flask glass flags half shall falls lash gash glad ask sad dad all', section: 'Fila guía' },
-
-    // Fila superior
-    { id: 23, title: 'Teclas r & u', text: 'rrruuruuuuruurrruruurrrruruuuruu', section: 'Fila superior' },
-    { id: 24, title: 'Revisión: r & u', text: 'rr uu rruu ruru urrru ruur uruu rru uurr rruu ruru uurruruu rru rruu ruru uruu uu', section: 'Fila superior' },
-    { id: 25, title: 'Práctica: r & u', text: 'larusa rusa krull laura durasa durafa guru dura sudar salar salada furasa farusa darasa arañada', section: 'Fila superior' },
-    { id: 26, title: 'Teclas e & i', text: 'eiiieeeeiieiieeiieieiiieeiieieiee', section: 'Fila superior' },
-    { id: 27, title: 'Revisión: e & i', text: 'ee ii eeii eiei ieeei eiie ieii eei iiee eeii eiei iieeieii eei eeii eiei ieii ii', section: 'Fila superior' },
-    { id: 28, title: 'Práctica: e & i', text: 'de ese desde deja ideales edad falsedad duradera jaladera areiña direña dueña kalaña salañera ruña', section: 'Fila superior' },
-    { id: 29, title: '¡Postura saludable!', text: 'mantener la espalda recta y los pies apoyados en el suelo', section: 'Fila superior' },
-    { id: 30, title: 'Revisión Base + ruei', text: 'de larusa ese desde laureada sudar salar saña falsedad jaladera alajas areiña huraña duraña guruña deruña', section: 'Fila superior' },
-    { id: 31, title: 'Fila superior: Izquierda', text: 'ese fare sare are dare ades fares dares sera dera asara gara sara garafa gada sara fara gaga dada rega', section: 'Fila superior' },
-    { id: 32, title: 'Fila superior: Derecha', text: 'hilu ilil killu ñill ñlik jiñl jkñh jlul kñl julk jijl llññ jññk lkjñ ñlkj jill hill kihñ khil kñil likh', section: 'Fila superior' },
-    // 33: Juego ruei - omitido
-    { id: 34, title: 'Teclas w & o', text: 'wwoowwoowwooowwoowwwoowwowoowwwo', section: 'Fila superior' },
-    { id: 35, title: 'Revisión: w & o', text: 'sw lo wo ow sw ol ow lo ww oo wo ow sw lo wo ow sw ol ow', section: 'Fila superior' },
-    { id: 36, title: 'Práctica: w & o', text: 'wafle wifredo walfraio wilfer waflera riña leña gaña geña fresa araña arañada delgado delgada dragar wifi', section: 'Fila superior' },
-    // 37: Juego Teclas superior - omitido
-    { id: 38, title: 'Teclas q & y', text: 'qyyqyyyqyqqqyyyqyqyyqyyyqqqyyqyq', section: 'Fila superior' },
-    { id: 39, title: 'Revisión: q & y', text: 'qq yy qqyy qyqy yqqqy qyyq yqyy qqy yyqq qqyy qyqy yyqqyqyy qqy qqyy qyqy yqyy yy', section: 'Fila superior' },
-    { id: 40, title: 'Práctica: q & y', text: 'quiosko quasar qual quadrado quesadilla queso quiso yuko royo rayo guaraña guadaña faruña fuyoda fukuaka', section: 'Fila superior' },
-    { id: 41, title: 'Teclas t & p', text: 'pptptptttttptptpptptppptpttptppt', section: 'Fila superior' },
-    { id: 42, title: 'Revisión: t & p', text: 'tt pp ttpp tptp ptttp tppt ptpp ttp pptt ttpp tptp ppttptpp ttp ttpp tptp ptpp pp', section: 'Fila superior' },
-    { id: 43, title: 'Práctica: t & p', text: 'rata roto ropa ropero patata piña otoño peñota pelota frita prehistoria prototipo protesta propuesta toño grafito topo', section: 'Fila superior' },
-    // 44: Juego Fila superior - omitido
-    { id: 45, title: '¡Piensa ideas, no en letras!', text: 'escribir sin mirar el teclado permite pensar en las ideas', section: 'Fila superior' },
-    { id: 46, title: 'Revisión Base + Fila superior', text: 'que ha pasado su alrededor profesor por falta del sol es el prototipo de señora porque aquellos ojos las fatigas del estudio dolor el teatro', section: 'Fila superior' },
-    { id: 47, title: 'Fila superior: Izquierda', text: 'eres seas terrestre edad de dar estar arte esferas errar arrastra tarde seres dar esas este traes', section: 'Fila superior' },
-    { id: 48, title: 'Fila superior: Derecha', text: 'julio yo jjññ jojo hijo jiji pujo illo ullo jiloyo kilo kiloyo hipo hiyuyu yujolo hilo hiloyuyo pipoyo', section: 'Fila superior' },
-    // 49-50: Juegos Fila superior - omitidos
-
-    // Fila inferior
-    { id: 51, title: 'Teclas v & m', text: 'vmvmmvmmmvvvvmvmvmvmmmvmvmmvvvmm', section: 'Fila inferior' },
-    { id: 52, title: 'Revisión: v & m', text: 'vv mm vvmm vmvm mvvvm vmmv mvmm vvm mmvv vvmm vmvm mmvvmvmm vvm vvmm vmvm mvmm mm', section: 'Fila inferior' },
-    { id: 53, title: 'Práctica: v & m', text: 'trama vamos fama trompa primo fresado grama vivo algoritmo arqueologia marido mujer maritimo morado estafado', section: 'Fila inferior' },
-    { id: 54, title: 'Teclas c & ,', text: 'c , c , cc ,, c, ,c ccc ,,, dc k, c, ,c dc k, c, ,c dc k,', section: 'Fila inferior' },
-    { id: 55, title: 'Revisión: c & ,', text: 'dc k, c, ,c dc ,k ,c k, cc ,, c, ,c dc k, c, ,c dc ,k ,c', section: 'Fila inferior' },
-    { id: 56, title: 'Práctica: c & ,', text: 'casa, cosa, cama, cuna, cine, capa, cata, casa, cosa, cama', section: 'Fila inferior' },
-    // 57: Juego vmc, - omitido
-    { id: 58, title: 'Teclas x & .', text: 'x . x . xx .. x. .x xxx ... sx l. x. .x sx l. x. .x sx l.', section: 'Fila inferior' },
-    { id: 59, title: 'Revisión: x & .', text: 'sx l. x. .x sx .l .x l. xx .. x. .x sx l. x. .x sx .l .x', section: 'Fila inferior' },
-    { id: 60, title: 'Práctica: x & .', text: 'taxi. saxo. xilofón. examen. nexo. texto. taxi. saxo. xilofón', section: 'Fila inferior' },
-    { id: 61, title: 'Teclas z & -', text: 'z - z - zz -- z- -z zzz --- az ñ- z- -z az ñ- z- -z az ñ-', section: 'Fila inferior' },
-    { id: 62, title: 'Revisión: z & -', text: 'az ñ- z- -z az -ñ -z ñ- zz -- z- -z az ñ- z- -z az -ñ -z', section: 'Fila inferior' },
-    { id: 63, title: 'Práctica: z & -', text: 'zona-azul, pozo-profundo, taza-limpia, tiza-blanca, zona-azul', section: 'Fila inferior' },
-    // 64: Juego Teclas inferior - omitido
-    { id: 65, title: 'Teclas b & n', text: 'b n b n bb nn bn nb bbb nnn fb jn bn nb fb jn bn nb fb jn', section: 'Fila inferior' },
-    { id: 66, title: 'Revisión: b & n', text: 'fb jn bn nb fb nj nb jn bb nn bn nb fb jn bn nb fb nj nb', section: 'Fila inferior' },
-    { id: 67, title: 'Práctica: b & n', text: 'bueno nota boca nene bola nido beso nube bueno nota boca nene', section: 'Fila inferior' },
-    { id: 68, title: 'Toma un descanso', text: 'toma un breve descanso estirando los dedos y las muñecas', section: 'Fila inferior' },
-    { id: 69, title: 'Fila inferior: Izquierda', text: 'z x c v b zxcvb zxcvb zxcvb zxcvb z x c v b zxcvb zxcvb', section: 'Fila inferior' },
-    { id: 70, title: 'Fila inferior: Derecha', text: 'n m , . - nm,.- nm,.- nm,.- nm,.- n m , . - nm,.- nm,.-', section: 'Fila inferior' },
-    { id: 71, title: 'Práctica: Fila inferior', text: 'zxcvb nm,.- zxcvb nm,.- zxcvb nm,.- zxcvb nm,.- zxcvb', section: 'Fila inferior' },
-    // 72-73: Juegos Fila inferior - omitidos
-    { id: 74, title: 'Práctica: Sangría', text: '  en derecho penal, el acto delictivo requiere dolo o culpa.', section: 'Fila inferior' },
-
-    // Caracteres acentuados
-    { id: 75, title: 'Teclas a & á', text: 'a á a á aa áá aá áa aaa ááá sa lá aá áa sa lá aá áa sa', section: 'Caracteres acentuados' },
-    { id: 76, title: 'Revisión: a & á', text: 'sa lá aá áa sa ál áa lá aa áá aá áa sa lá aá áa sa ál áa', section: 'Caracteres acentuados' },
-    { id: 77, title: 'Práctica: a & á', text: 'árbol más allá cámara rápido página fácil árbol más allá', section: 'Caracteres acentuados' },
-    { id: 78, title: 'Teclas e & é', text: 'e é e é ee éé eé ée eee ééé de ké eé ée de ké eé ée de', section: 'Caracteres acentuados' },
-    { id: 79, title: 'Revisión: e & é', text: 'de ké eé ée de ék ée ké ee éé eé ée de ké eé ée de ék ée', section: 'Caracteres acentuados' },
-    { id: 80, title: 'Práctica: e & é', text: 'café bebé teléfono césped técnica héroe café bebé teléfono', section: 'Caracteres acentuados' },
-    // 81: Juego - omitido
-    { id: 82, title: 'Teclas i & í', text: 'i í i í ii íí ií íi iii ííí di kí ií íi di kí ií íi di', section: 'Caracteres acentuados' },
-    { id: 83, title: 'Revisión: i & í', text: 'di kí ií íi di ík íi kí ii íí ií íi di kí ií íi di ík íi', section: 'Caracteres acentuados' },
-    { id: 84, title: 'Práctica: i & í', text: 'país día difícil policía oír río mínimo país día difícil', section: 'Caracteres acentuados' },
-    { id: 85, title: 'Teclas o & ó', text: 'o ó o ó oo óó oó óo ooo óóó so ló oó óo so ló oó óo so', section: 'Caracteres acentuados' },
-    { id: 86, title: 'Revisión: o & ó', text: 'so ló oó óo so ól óo ló oo óó oó óo so ló oó óo so ól óo', section: 'Caracteres acentuados' },
-    { id: 87, title: 'Práctica: o & ó', text: 'canción camión acción corazón compás deudor canción camión', section: 'Caracteres acentuados' },
-    // 88: Juego - omitido
-    { id: 89, title: 'Teclas ü & ú', text: 'u ú u ú uu úú uú úu üü üü úú úú uü üu u ú u ú uu úú uú', section: 'Caracteres acentuados' },
-    { id: 90, title: 'Revisión: ü & ú', text: 'ju lú uú úu ju úl úu lú uu úú uú úu üü ju lú uú úu ju úl', section: 'Caracteres acentuados' },
-    { id: 91, title: 'Práctica: ü & ú', text: 'útil único música pingüino cigüeña vergüenza útil único música', section: 'Caracteres acentuados' },
-    // 92: Juego - omitido
-
-    // Palabras desafiantes 1
-    { id: 123, title: 'a, ha', text: 'a ha a ha ha a ha a ha ha a ha ha a a ha a ver ha visto a comer ha comido', section: 'Palabras desafiantes 1' },
-    { id: 124, title: 'asar, azar', text: 'asar azar asar azar azar asar azar asar asar carne azar del destino juego de azar', section: 'Palabras desafiantes 1' },
-    { id: 125, title: 'asta, hasta', text: 'asta hasta asta hasta hasta asta hasta asta hasta luego asta de bandera hasta mañana', section: 'Palabras desafiantes 1' },
-    { id: 126, title: 'basta, vasta', text: 'basta vasta basta vasta vasta basta vasta basta basta ya vasta llanura vasta experiencia', section: 'Palabras desafiantes 1' },
-    { id: 127, title: 'bienes, vienes', text: 'bienes vienes bienes vienes bienes vienes si vienes hoy bienes raíces bienes públicos', section: 'Palabras desafiantes 1' },
-    { id: 128, title: 'haya, allá', text: 'haya allá haya allá allá haya allá haya haya que haya paz ve hacia allá allá en el campo', section: 'Palabras desafiantes 1' },
-    { id: 129, title: 'casa, caza', text: 'casa caza casa caza caza casa caza casa casa de madera caza de animales ir a casa', section: 'Palabras desafiantes 1' },
-    { id: 130, title: 'se, sé', text: 'se sé se sé sé se sé se se sé se sé se cayó solo yo sé la verdad se fue ayer sé muy amable', section: 'Palabras desafiantes 1' }
-];
-
-const KEYBOARD_ROWS = [
-    ['q','w','e','r','t','y','u','i','o','p'],
-    ['a','s','d','f','g','h','j','k','l','ñ'],
-    ['z','x','c','v','b','n','m',',','.','-']
-];
-
-const getFingerForKey = (char) => {
-    if (!char) return null;
-    const c = char.toLowerCase();
-    const map = {
-        'q': 'L-Pinky', 'a': 'L-Pinky', 'z': 'L-Pinky', '1': 'L-Pinky',
-        'w': 'L-Ring', 's': 'L-Ring', 'x': 'L-Ring', '2': 'L-Ring',
-        'e': 'L-Middle', 'd': 'L-Middle', 'c': 'L-Middle', '3': 'L-Middle',
-        'r': 'L-Index', 'f': 'L-Index', 't': 'L-Index', 'g': 'L-Index', 'v': 'L-Index', 'b': 'L-Index',
-        'y': 'R-Index', 'h': 'R-Index', 'u': 'R-Index', 'j': 'R-Index', 'n': 'R-Index', 'm': 'R-Index',
-        'i': 'R-Middle', 'k': 'R-Middle', ',': 'R-Middle', '8': 'R-Middle',
-        'o': 'R-Ring', 'l': 'R-Ring', '.': 'R-Ring', '9': 'R-Ring',
-        'p': 'R-Pinky', 'ñ': 'R-Pinky', '-': 'R-Pinky', '0': 'R-Pinky',
-        ' ': 'Thumb'
-    };
-    return map[c] || null;
-};
+const PreparacionTeorica = lazy(() => import('./components/PreparacionTeorica.jsx'));
 
 // ==========================================
 // 3. COMPONENTES COMPARTIDOS
@@ -597,7 +189,7 @@ const Simulador = () => {
         const initial = storageService.getCustomTexts();
         return Array.isArray(initial) ? initial : [];
     });
-    const customLegalTexts = Array.isArray(rawCustomLegalTexts) ? rawCustomLegalTexts : [];
+    const customLegalTexts = useMemo(() => Array.isArray(rawCustomLegalTexts) ? rawCustomLegalTexts : [], [rawCustomLegalTexts]);
     const setCustomLegalTexts = (val) => {
         _setCustomLegalTexts(prev => {
             const resolved = typeof val === 'function' ? val(prev) : val;
@@ -654,40 +246,17 @@ const Simulador = () => {
 
     const candidateName = storageService.getUserName();
 
-    useEffect(() => {
-        window.isTypingActive = isActive;
-        if (isActive && textareaRef.current) {
-            textareaRef.current.focus();
-        }
-        return () => { window.isTypingActive = false; };
-    }, [isActive]);
-
-    useEffect(() => {
-        let interval = null;
-        if (isActive && timeRemaining > 0) {
-            interval = setInterval(() => setTimeRemaining(t => t - 1), 1000);
-        } else if (isActive && timeRemaining === 0) {
-            handleFinish();
-        }
-        return () => clearInterval(interval);
-    }, [isActive, timeRemaining]);
-
-    const handleStart = () => {
-        setTypedText(''); 
-        setTimeRemaining(timeLimitMinutes * 60); 
-        setIsActive(true); 
-        setPhase('typing');
-    };
-
     const handleFinish = () => {
         setIsActive(false);
-        const evalResult = evaluateTyping(selectedTextObject.content, typedText);
-        const timeSpentMinutes = (timeLimitMinutes * 60 - timeRemaining) / 60;
+        const timeSpentSec = timeLimitMinutes * 60 - timeRemaining;
+        const evalResult = evaluateTyping(selectedTextObject.content, typedText, timeSpentSec, requiredWords);
+        const timeSpentMinutes = timeSpentSec / 60;
         const safeTime = timeSpentMinutes > 0 ? timeSpentMinutes : (1/60); 
         const wpm = (evalResult.accountedWords / safeTime).toFixed(1);
         const errorsPerMinute = ((evalResult.majorErrors + evalResult.minorErrors) / safeTime).toFixed(1);
 
         const newResult = {
+            ...evalResult,
             id: Date.now(),
             candidateName,
             timestamp: new Date().toLocaleString('es-AR', {
@@ -705,14 +274,49 @@ const Simulador = () => {
             errorsPerMinute,
             timeSpentMinutes,
             passed: evalResult.accountedWords >= requiredWords,
-            strictMode,
-            ...evalResult
+            strictMode
         };
 
         const updatedHistory = storageService.saveSimAttempt(newResult);
         setSimHistory(Array.isArray(updatedHistory) ? updatedHistory : (updatedHistory ? [updatedHistory] : []));
         setResults(newResult);
         setPhase('results');
+    };
+
+    useEffect(() => {
+        window.isTypingActive = isActive;
+        if (isActive && textareaRef.current) {
+            textareaRef.current.focus();
+        }
+        return () => { window.isTypingActive = false; };
+    }, [isActive]);
+
+    const handleFinishRef = useRef(handleFinish);
+    useEffect(() => {
+        handleFinishRef.current = handleFinish;
+    });
+
+    useEffect(() => {
+        let interval = null;
+        let finishTimer = null;
+        if (isActive && timeRemaining > 0) {
+            interval = setInterval(() => setTimeRemaining(t => t - 1), 1000);
+        } else if (isActive && timeRemaining === 0) {
+            finishTimer = setTimeout(() => {
+                handleFinishRef.current?.();
+            }, 0);
+        }
+        return () => {
+            if (interval) clearInterval(interval);
+            if (finishTimer) clearTimeout(finishTimer);
+        };
+    }, [isActive, timeRemaining]);
+
+    const handleStart = () => {
+        setTypedText(''); 
+        setTimeRemaining(timeLimitMinutes * 60); 
+        setIsActive(true); 
+        setPhase('typing');
     };
 
     const handleSaveCustomText = () => {
@@ -2098,12 +1702,9 @@ const HandsKeyboardInteractive = React.memo(({ expectedChar, anchorKey }) => {
     };
 
     const renderFingerHighlight = (expectedFinger, anchorFinger, fingerName, pathD, isThumbLeft = null) => {
-        let isExpected = false;
-        if (fingerName === 'Thumb' && isThumbLeft !== null) {
-            isExpected = (expectedFinger === 'Thumb') && (isThumbLeft ? (anchorKey === 'j') : (anchorKey === 'f'));
-        } else {
-            isExpected = (expectedFinger === fingerName);
-        }
+        const isExpected = (fingerName === 'Thumb' && isThumbLeft !== null)
+            ? ((expectedFinger === 'Thumb') && (isThumbLeft ? (anchorKey === 'j') : (anchorKey === 'f')))
+            : (expectedFinger === fingerName);
 
         const isAnchor = (fingerName === 'Thumb' && isThumbLeft !== null) 
             ? false 
@@ -2331,7 +1932,7 @@ const HandsKeyboardInteractive = React.memo(({ expectedChar, anchorKey }) => {
 });
 
 const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
-    const history = Array.isArray(rawHistory) ? rawHistory : [];
+    const history = useMemo(() => Array.isArray(rawHistory) ? rawHistory : [], [rawHistory]);
     const [lessonId, setLessonId] = useState(1);
     const [phase, setPhase] = useState('menu'); // menu, typing, results, replay, intro
     const [soundMuted, setSoundMuted] = useState(false);
@@ -2412,13 +2013,21 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
     const [startIndex, setStartIndex] = useState(0);
     const [endIndex, setEndIndex] = useState(0);
 
-    // Keep range in sync when allAttempts changes
+    // Keep range in sync when lessonId or allAttempts changes
     useEffect(() => {
-        if (allAttempts.length > 0) {
-            setStartIndex(Math.max(0, allAttempts.length - 15)); // default to last 15
-            setEndIndex(allAttempts.length - 1);
-        }
-    }, [allAttempts.length]);
+        const timer = setTimeout(() => {
+            if (allAttempts.length > 0) {
+                setStartIndex(Math.max(0, allAttempts.length - 15)); // default to last 15
+                setEndIndex(allAttempts.length - 1);
+            } else {
+                setStartIndex(0);
+                setEndIndex(0);
+            }
+        }, 0);
+        return () => {
+            clearTimeout(timer);
+        };
+    }, [lessonId, allAttempts.length]);
 
     const filteredAttempts = useMemo(() => {
         return allAttempts.slice(startIndex, endIndex + 1);
@@ -2628,8 +2237,6 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
         }
     };
 
-    // (Ya calculado en la sección superior de estados)
-    const currentLessonAttempts = filteredTableAttempts;
 
     const handlePlayReplay = (attempt) => {
         setReplayData(attempt);
@@ -2744,7 +2351,7 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
                                         const completed = attempts.length > 0;
                                         
                                         // Determinar el elemento central visual
-                                        let centerEl = null;
+                                        let centerEl;
                                         if (l.id === 1) {
                                             centerEl = <BookOpen className="w-9 h-9 text-blue-500" />;
                                         } else if (l.title.includes("Teclas")) {
@@ -3140,1225 +2747,22 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
 };
 
 
-const loadPdfJs = () => {
-    return new Promise((resolve, reject) => {
-        if (window.pdfjsLib) {
-            resolve(window.pdfjsLib);
-            return;
-        }
-        const script = document.createElement('script');
-        script.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.min.js';
-        script.onload = () => {
-            window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.worker.min.js';
-            resolve(window.pdfjsLib);
-        };
-        script.onerror = (e) => reject(new Error("No se pudo cargar la librería PDF.js"));
-        document.head.appendChild(script);
-    });
-};
-
-const cleanExtractedText = (text, pageNum, enableStrictFilters) => {
-    if (!enableStrictFilters) return text;
-    
-    let lines = text.split('\n');
-    lines = lines.filter(line => {
-        const cleanLine = line.trim().toLowerCase();
-        
-        // 1. Omitir líneas vacías
-        if (!cleanLine) return false;
-        
-        // 2. Eliminar encabezados específicos del manual oficial de Corrientes
-        if (cleanLine.includes('manual de estudio') || 
-            cleanLine.includes('aspirantes al cargo') || 
-            cleanLine.includes('oficial de justicia') || 
-            cleanLine.includes('módulo 3') || 
-            cleanLine.includes('poder judicial')) {
-            if (cleanLine.length < 120 && (cleanLine.includes('manual de estudio') || cleanLine.includes('provincia de corrientes') || cleanLine.includes('poder judicial'))) {
-                return false;
-            }
-        }
-        
-        // 3. Eliminar subencabezados geográficos y fijos
-        if (cleanLine === 'provincia de corrientes') return false;
-        
-        // 4. Eliminar números de página con formato (ej: "P.  7 0", "p. 70", "P. 7 1", "P. 10")
-        if (/^p\.\s*[\d\s]+$/i.test(cleanLine) || /^p\s*[\d\s]+$/i.test(cleanLine)) return false;
-        
-        // 5. Eliminar la palabra "NOTAS" aislada (usualmente cabecera de bloques de notas)
-        if (cleanLine === 'notas') return false;
-        
-        // 6. Eliminar texto de espacio para notas o cuadros vacíos
-        if (cleanLine.includes('espacio para notas') || 
-            cleanLine.includes('escriba sus notas') || 
-            cleanLine.includes('notas de estudio')) return false;
-            
-        // 7. Eliminar marcas de agua repetitivas o líneas que solo tienen guiones/puntos separadores
-        if (/^[_\-\.\s★*]+$/i.test(cleanLine)) return false;
-
-        return true;
-    });
-    
-    return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
-};
-
-const extractTextFromPdf = async (file, fromPage, toPage, enableFilters, marginsConfig = { differentOddEven: false, marginsAll: { top: 0, bottom: 0, left: 0, right: 0 } }) => {
-    const pdfjsLib = await loadPdfJs();
-    const arrayBuffer = await file.arrayBuffer();
-    const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-    
-    let fullText = "";
-    const totalPages = pdf.numPages;
-    const start = Math.max(1, fromPage);
-    const end = Math.min(totalPages, toPage);
-
-    for (let pageNum = start; pageNum <= end; pageNum++) {
-        const page = await pdf.getPage(pageNum);
-        const textContent = await page.getTextContent();
-        
-        const pageMargins = !marginsConfig.differentOddEven 
-            ? marginsConfig.marginsAll 
-            : (pageNum % 2 === 1 ? marginsConfig.marginsOdd : marginsConfig.marginsEven);
-        
-        const viewport = page.getViewport({ scale: 1.0 });
-        const pageWidth = viewport.width;
-        const pageHeight = viewport.height;
-        
-        let lastY = null;
-        let textLines = [];
-        let currentLine = "";
-        
-        for (const item of textContent.items) {
-            const x = item.transform[4];
-            const y = item.transform[5];
-            
-            const topPct = ((pageHeight - y) / pageHeight) * 100;
-            const bottomPct = (y / pageHeight) * 100;
-            const leftPct = (x / pageWidth) * 100;
-            const rightPct = ((pageWidth - x) / pageWidth) * 100;
-            
-            if (topPct < pageMargins.top || bottomPct < pageMargins.bottom || leftPct < pageMargins.left || rightPct < pageMargins.right) {
-                continue;
-            }
-            
-            if (lastY === null || Math.abs(y - lastY) < 5) {
-                currentLine += (currentLine ? " " : "") + item.str;
-            } else {
-                if (currentLine.trim()) {
-                    textLines.push(currentLine);
-                }
-                currentLine = item.str;
-            }
-            lastY = y;
-        }
-        if (currentLine.trim()) {
-            textLines.push(currentLine);
-        }
-        
-        const pageCleanedText = cleanExtractedText(textLines.join('\n'), pageNum, enableFilters);
-        if (pageCleanedText) {
-            fullText += (fullText ? "\n\n" : "") + pageCleanedText;
-        }
-    }
-    
-    return { text: fullText, totalPages };
-};
-
-const PreparacionTeorica = () => {
-    const [text, setText] = useState('');
-    const [speed, setSpeed] = useState('1.0');
-    const [engine, setEngine] = useState('system'); // 'neural' o 'system'
-    const [isGenerating, setIsGenerating] = useState(false);
-    const [playing, setPlaying] = useState(false);
-    const [mp3Url, setMp3Url] = useState('');
-    const [error, setError] = useState('');
-    const [availableVoices, setAvailableVoices] = useState([]);
-    
-    // PDF related states
-    const [pdfFile, setPdfFile] = useState(null);
-    const [pdfTotalPages, setPdfTotalPages] = useState(0);
-    const [pdfFromPage, setPdfFromPage] = useState(1);
-    const [pdfToPage, setPdfToPage] = useState(1);
-    const [isExtracting, setIsExtracting] = useState(false);
-    const [enableStrictFilters, setEnableStrictFilters] = useState(true);
-
-    const audioRef = useRef(null);
-
-    // PDF Margin and Document states
-    const [pdfDoc, setPdfDoc] = useState(null);
-    const [differentOddEven, setDifferentOddEven] = useState(false);
-    const [marginsAll, setMarginsAll] = useState({ top: 10, bottom: 10, left: 5, right: 5 });
-    const [marginsOdd, setMarginsOdd] = useState({ top: 10, bottom: 10, left: 5, right: 5 });
-    const [marginsEven, setMarginsEven] = useState({ top: 10, bottom: 10, left: 5, right: 5 });
-    
-    // Audio Player tracking states
-    const [audioCurrentTime, setAudioCurrentTime] = useState(0);
-    const [audioDuration, setAudioDuration] = useState(0);
-    const [localChunkIndex, setLocalChunkIndex] = useState(0);
-    const [localTotalChunks, setLocalTotalChunks] = useState(0);
-
-    const playingRef = useRef(false);
-    const canvasRef = useRef(null);
-    const editorRef = useRef(null);
-    const utteranceRef = useRef(null);
-
-    // History and versions of theoretical texts
-    const [activeTextId, setActiveTextId] = useState(null);
-    const [rawSavedTexts, _setSavedTexts] = useState(() => {
-        const initial = storageService.getTheoryHistory();
-        return Array.isArray(initial) ? initial : [];
-    });
-    const savedTexts = Array.isArray(rawSavedTexts) ? rawSavedTexts : [];
-    const setSavedTexts = (val) => {
-        _setSavedTexts(prev => {
-            const resolved = typeof val === 'function' ? val(prev) : val;
-            return Array.isArray(resolved) ? resolved : (resolved ? [resolved] : []);
-        });
-    };
-
-    const togglePlaybackRef = useRef(null);
-    const [editorFontSize, setEditorFontSize] = useState('text-sm');
-
-    useEffect(() => {
-        playingRef.current = playing;
-    }, [playing]);
-
-    // Atajos de teclado para el reproductor de audio
-    useEffect(() => {
-        const handleKeyDown = (e) => {
-            const isEditing = document.activeElement === editorRef.current || 
-                              document.activeElement?.tagName === 'INPUT' || 
-                              document.activeElement?.tagName === 'TEXTAREA';
-            if (isEditing) return;
-
-            if (e.code === 'Space') {
-                e.preventDefault();
-                togglePlaybackRef.current?.();
-            } else if (e.code === 'ArrowLeft' && audioRef.current && mp3Url) {
-                e.preventDefault();
-                audioRef.current.currentTime = Math.max(0, audioRef.current.currentTime - 5);
-            } else if (e.code === 'ArrowRight' && audioRef.current && mp3Url) {
-                e.preventDefault();
-                audioRef.current.currentTime = Math.min(audioDuration || 9999, audioRef.current.currentTime + 5);
-            }
-        };
-        window.addEventListener('keydown', handleKeyDown);
-        return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [playing, mp3Url, audioDuration]);
-
-    // Keep editor sync for loaded files (PDF / History)
-    useEffect(() => {
-        if (editorRef.current && document.activeElement !== editorRef.current) {
-            editorRef.current.innerHTML = text || "";
-        }
-    }, [text]);
-
-    // Cargar voces del sistema
-    useEffect(() => {
-        const updateVoices = () => {
-            if (typeof window !== 'undefined' && window.speechSynthesis) {
-                setAvailableVoices(window.speechSynthesis.getVoices());
-            }
-        };
-        updateVoices();
-        if (typeof window !== 'undefined' && window.speechSynthesis) {
-            window.speechSynthesis.onvoiceschanged = updateVoices;
-        }
-        return () => {
-            if (typeof window !== 'undefined' && window.speechSynthesis) {
-                window.speechSynthesis.cancel();
-            }
-        };
-    }, []);
-
-    const activeVoice = useMemo(() => {
-        let v = availableVoices.find(voice => voice.lang.toLowerCase() === 'es-ar' || voice.lang.toLowerCase().replace('_', '-') === 'es-ar');
-        if (!v) v = availableVoices.find(voice => voice.lang.toLowerCase().startsWith('es'));
-        return v;
-    }, [availableVoices]);
-
-    const maxCharacters = useMemo(() => {
-        return engine === 'system' ? 100000 : 15000;
-    }, [engine]);
-
-    const stripHtml = (html) => {
-        if (!html) return "";
-        if (typeof window === 'undefined') {
-            return html.replace(/<[^>]*>/g, '');
-        }
-        const tmp = document.createElement("DIV");
-        tmp.innerHTML = html;
-        return tmp.textContent || tmp.innerText || "";
-    };
-
-    const plainText = useMemo(() => {
-        return stripHtml(text);
-    }, [text]);
-
-    // Calcular palabras e info del texto
-    const wordCount = useMemo(() => {
-        return plainText.trim() ? plainText.trim().split(/\s+/).length : 0;
-    }, [plainText]);
-
-    const estimatedDuration = useMemo(() => {
-        const totalSeconds = Math.round((wordCount / 130) * 60);
-        const m = Math.floor(totalSeconds / 60);
-        const s = totalSeconds % 60;
-        return `${m}m ${s}s`;
-    }, [wordCount]);
-
-    const speakTextNative = (textToSpeak, rate) => {
-        if (!window.speechSynthesis) return;
-        window.speechSynthesis.cancel();
-        
-        const plainTextToSpeak = stripHtml(textToSpeak);
-        const chunks = splitTextIntoChunks(plainTextToSpeak, 180);
-        setLocalTotalChunks(chunks.length);
-        setLocalChunkIndex(0);
-        let currentChunkIdx = 0;
-
-        const speakNext = () => {
-            if (currentChunkIdx >= chunks.length || !playingRef.current) {
-                setPlaying(false);
-                playingRef.current = false;
-                setLocalChunkIndex(0);
-                return;
-            }
-            
-            setLocalChunkIndex(currentChunkIdx);
-            const utterance = new SpeechSynthesisUtterance(chunks[currentChunkIdx]);
-            if (activeVoice) {
-                utterance.voice = activeVoice;
-            } else {
-                utterance.lang = 'es-AR';
-            }
-            utterance.rate = parseFloat(rate);
-            
-            utterance.onend = () => {
-                currentChunkIdx++;
-                setLocalChunkIndex(currentChunkIdx);
-                speakNext();
-            };
-            utterance.onerror = (e) => {
-                console.error("Speech synthesis utterance error", e);
-                if (e.error !== 'interrupted') {
-                    setPlaying(false);
-                    playingRef.current = false;
-                }
-            };
-            
-            utteranceRef.current = utterance;
-            window.speechSynthesis.speak(utterance);
-        };
-        
-        setTimeout(() => {
-            speakNext();
-        }, 100);
-    };
-
-    const handlePdfFileChange = async (e) => {
-        const file = e.target.files[0];
-        if (!file) return;
-        setPdfFile(file);
-        setIsExtracting(true);
-        setError("");
-        
-        try {
-            const pdfjsLib = await loadPdfJs();
-            const arrayBuffer = await file.arrayBuffer();
-            const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-            setPdfDoc(pdf);
-            setPdfTotalPages(pdf.numPages);
-            setPdfFromPage(1);
-            setPdfToPage(Math.min(pdf.numPages, 3)); // Por defecto procesa las primeras 3 páginas
-        } catch (err) {
-            console.error(err);
-            setError("No se pudo cargar el archivo PDF. Asegúrate de que sea un archivo válido.");
-            setPdfFile(null);
-            setPdfTotalPages(0);
-            setPdfDoc(null);
-        } finally {
-            setIsExtracting(false);
-        }
-    };
-
-    const handleExtractPdfText = async () => {
-        if (!pdfFile) return;
-        setIsExtracting(true);
-        setError("");
-        
-        try {
-            const { text: extractedText } = await extractTextFromPdf(
-                pdfFile, 
-                pdfFromPage, 
-                pdfToPage, 
-                enableStrictFilters, 
-                { differentOddEven, marginsAll, marginsOdd, marginsEven }
-            );
-            setText(extractedText.substring(0, 100000));
-            setError(`Texto extraído exitosamente de las páginas ${pdfFromPage} a la ${pdfToPage}. Se importaron ${extractedText.length.toLocaleString('es-AR')} caracteres.`);
-        } catch (err) {
-            console.error(err);
-            setError("Ocurrió un error al extraer el texto del PDF. Intenta de nuevo.");
-        } finally {
-            setIsExtracting(false);
-        }
-    };
-
-    const handleGenerate = async () => {
-        if (!text.trim()) return;
-        setIsGenerating(true);
-        setError("");
-        
-        if (playing) {
-            if (audioRef.current) audioRef.current.pause();
-            if (window.speechSynthesis) window.speechSynthesis.cancel();
-            setPlaying(false);
-            playingRef.current = false;
-        }
-
-        const plainTextToSpeak = stripHtml(text);
-
-        if (engine === 'neural') {
-            if (plainTextToSpeak.length > 15000) {
-                setError("Para la voz neuronal, el texto no debe superar los 15.000 caracteres debido a limitaciones de carga del servidor. Reduce el texto o utiliza la Voz Local del Navegador.");
-                setIsGenerating(false);
-                return;
-            }
-            try {
-                const response = await fetch('/api/tts', {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                    },
-                    body: JSON.stringify({ text: plainTextToSpeak, speed }),
-                });
-
-                if (!response.ok) {
-                    const errData = await response.json().catch(() => ({}));
-                    throw new Error(errData.error || `Error del servidor ${response.status}`);
-                }
-
-                const blob = await response.blob();
-                const url = URL.createObjectURL(blob);
-                setMp3Url(url);
-                setPlaying(true);
-                playingRef.current = true;
-                
-                setTimeout(() => {
-                    if (audioRef.current) {
-                        audioRef.current.playbackRate = parseFloat(speed);
-                        audioRef.current.play().catch(e => console.error("Playback error:", e));
-                    }
-                }, 100);
-            } catch (e) {
-                console.warn("Error con TTS de Vercel. Redireccionando a síntesis local:", e);
-                setError("El servidor de Vercel no está respondiendo (o estás en entorno de desarrollo local). Usando el motor de voz de tu dispositivo. La descarga de MP3 estará disponible tras publicar en Vercel.");
-                setMp3Url("");
-                setPlaying(true);
-                playingRef.current = true;
-                speakTextNative(plainTextToSpeak, speed);
-            } finally {
-                setIsGenerating(false);
-            }
-        } else {
-            setMp3Url("");
-            setPlaying(true);
-            playingRef.current = true;
-            speakTextNative(plainTextToSpeak, speed);
-            setIsGenerating(false);
-        }
-    };
-
-    const togglePlayback = () => {
-        if (mp3Url && audioRef.current) {
-            const audio = audioRef.current;
-            if (playing) {
-                audio.pause();
-                setPlaying(false);
-                playingRef.current = false;
-            } else {
-                audio.playbackRate = parseFloat(speed);
-                audio.play().catch(e => console.error(e));
-                setPlaying(true);
-                playingRef.current = true;
-            }
-        } else if (window.speechSynthesis) {
-            if (playing) {
-                window.speechSynthesis.cancel();
-                setPlaying(false);
-                playingRef.current = false;
-            } else {
-                setPlaying(true);
-                playingRef.current = true;
-                speakTextNative(plainText, speed);
-            }
-        }
-    };
-    useEffect(() => {
-        togglePlaybackRef.current = togglePlayback;
-    });
-
-    const stopPlayback = () => {
-        if (audioRef.current) {
-            audioRef.current.pause();
-            audioRef.current.currentTime = 0;
-        }
-        if (window.speechSynthesis) {
-            window.speechSynthesis.cancel();
-        }
-        setPlaying(false);
-        playingRef.current = false;
-        setLocalChunkIndex(0);
-        setAudioCurrentTime(0);
-    };
-
-    const splitTextIntoChunks = (textToSplit, maxLength = 180) => {
-        const clean = textToSplit.replace(/\s+/g, ' ').trim();
-        if (clean.length <= maxLength) return [clean];
-        const chunks = [];
-        let current = "";
-        const sentences = clean.match(/[^.!?]+[.!?]+|[^.!?]+/g) || [clean];
-        for (let sentence of sentences) {
-            sentence = sentence.trim();
-            if (!sentence) continue;
-            if (current.length + sentence.length + 1 <= maxLength) {
-                current = current ? `${current} ${sentence}` : sentence;
-            } else {
-                if (current) chunks.push(current);
-                if (sentence.length > maxLength) {
-                    const words = sentence.split(' ');
-                    let sub = "";
-                    for (const word of words) {
-                        if (sub.length + word.length + 1 <= maxLength) {
-                            sub = sub ? `${sub} ${word}` : word;
-                        } else {
-                            if (sub) chunks.push(sub);
-                            sub = word;
-                        }
-                    }
-                    if (sub) current = sub;
-                } else {
-                    current = sentence;
-                }
-            }
-        }
-        if (current) chunks.push(current);
-        return chunks;
-    };
-
-    const loadSampleText = () => {
-        setText("Manual de Oficial de Justicia - Parte General. Acdo. 08/22 punto 31º - Anexo II. Régimen de Gestión Electrónica Capitulo 5, Articulos 27, 28 y 29. El presente acuerdo regula el envío de notificaciones y la firma digital obligatoria de todas las partes firmantes en los expedientes digitales de la provincia. La implementación de la plataforma Bus Federal de Justicia permitirá la comunicación y el intercambio ágil y seguro de documental, de forma electrónica, entre todos los organismos integrados a dicha plataforma, sin necesidad de establecer canales individuales, evitando así múltiples desarrollos redundantes, brindando seguridad transaccional.");
-    };
-
-    // Renderizado de página PDF
-    useEffect(() => {
-        if (!pdfDoc || !canvasRef.current) return;
-        let active = true;
-        
-        const render = async () => {
-            try {
-                const pageNum = Math.min(Math.max(1, pdfFromPage), pdfTotalPages);
-                const page = await pdfDoc.getPage(pageNum);
-                if (!active) return;
-                
-                const canvas = canvasRef.current;
-                const context = canvas.getContext('2d');
-                
-                const viewport = page.getViewport({ scale: 1.0 });
-                canvas.width = viewport.width;
-                canvas.height = viewport.height;
-                
-                await page.render({
-                    canvasContext: context,
-                    viewport: viewport
-                }).promise;
-            } catch (e) {
-                console.error("Error rendering PDF page preview:", e);
-            }
-        };
-        
-        render();
-        return () => {
-            active = false;
-        };
-    }, [pdfDoc, pdfFromPage, pdfTotalPages]);
-
-    const getCurrentMarginsForPage = (pageNum) => {
-        if (!differentOddEven) return marginsAll;
-        return (pageNum % 2 === 1) ? marginsOdd : marginsEven;
-    };
-    
-    const currentMargins = getCurrentMarginsForPage(pdfFromPage);
-
-    const handleMarginChange = (key, val) => {
-        if (!differentOddEven) {
-            setMarginsAll(prev => ({ ...prev, [key]: val }));
-        } else {
-            if (pdfFromPage % 2 === 1) {
-                setMarginsOdd(prev => ({ ...prev, [key]: val }));
-            } else {
-                setMarginsEven(prev => ({ ...prev, [key]: val }));
-            }
-        }
-    };
-
-    const formatAudioTime = (seconds) => {
-        if (isNaN(seconds) || seconds === null) return "0:00";
-        const m = Math.floor(seconds / 60);
-        const s = Math.floor(seconds % 60).toString().padStart(2, '0');
-        return `${m}:${s}`;
-    };
-
-    const displayCurrentTime = mp3Url ? audioCurrentTime : (localTotalChunks > 0 ? (localChunkIndex / localTotalChunks) * (wordCount / 130) * 60 : 0);
-    const displayDuration = mp3Url ? audioDuration : (wordCount / 130) * 60;
-    const displayProgressValue = mp3Url ? audioCurrentTime : localChunkIndex;
-    const displayProgressMax = mp3Url ? audioDuration : localTotalChunks;
-
-    const handleAudioSeek = (e) => {
-        const newTime = parseFloat(e.target.value);
-        setAudioCurrentTime(newTime);
-        if (audioRef.current) {
-            audioRef.current.currentTime = newTime;
-        }
-    };
-
-    const handleProgressBarClick = (e) => {
-        if (!mp3Url) return;
-        const rect = e.currentTarget.getBoundingClientRect();
-        const clickX = e.clientX - rect.left;
-        const width = rect.width;
-        const max = displayProgressMax || 100;
-        const newTime = Math.max(0, Math.min(max, (clickX / width) * max));
-        setAudioCurrentTime(newTime);
-        if (audioRef.current) {
-            audioRef.current.currentTime = newTime;
-        }
-    };
-
-    const execFormat = (command, value = null) => {
-        document.execCommand(command, false, value);
-        if (editorRef.current) {
-            setText(editorRef.current.innerHTML);
-        }
-    };
-
-    const handleEditorInput = (e) => {
-        setText(e.target.innerHTML);
-    };
-
-    const handleSaveText = () => {
-        const plain = stripHtml(text).trim();
-        if (!plain) {
-            setError("No hay contenido para guardar.");
-            return;
-        }
-
-        let defaultTitle = pdfFile ? pdfFile.name : "";
-        if (defaultTitle && pdfFromPage && pdfToPage) {
-            defaultTitle += ` (Pág ${pdfFromPage}-${pdfToPage})`;
-        } else {
-            defaultTitle = plain.substring(0, 30) + (plain.length > 30 ? "..." : "");
-        }
-
-        const title = window.prompt("Ingrese un título para guardar el texto:", defaultTitle);
-        if (title === null) return; // Cancelled
-
-        const timestamp = new Date().toLocaleString('es-AR', {
-            day: '2-digit',
-            month: '2-digit',
-            year: 'numeric',
-            hour: '2-digit',
-            minute: '2-digit'
-        });
-
-        if (activeTextId) {
-            const overwrite = window.confirm("¿Deseas sobreescribir el texto seleccionado en el historial? (Mantiene esta como la última versión correcta)");
-            if (overwrite) {
-                const updatedList = storageService.saveTheoryNote({
-                    id: activeTextId,
-                    title: title || 'Sin Título',
-                    content: text,
-                    timestamp
-                });
-                setSavedTexts(updatedList);
-                setError(`Texto "${title || 'Sin Título'}" actualizado en el historial.`);
-                return;
-            }
-        }
-
-        const newId = Date.now().toString();
-        const updatedList = storageService.saveTheoryNote({
-            id: newId,
-            title: title || "Texto sin título",
-            content: text,
-            timestamp
-        });
-        setSavedTexts(updatedList);
-        setActiveTextId(newId);
-        setError(`Texto "${title || "Texto sin título"}" guardado en el historial.`);
-    };
-
+// ==========================================
+// 5. CARGA PEREZOSA - PREPARACIÓN TEÓRICA
+// ==========================================
+function TheoryLoadingFallback() {
     return (
-        <div className="w-full space-y-8">
-            <style>{`
-                @keyframes equalize {
-                    0% { height: 15%; }
-                    50% { height: 100%; }
-                    100% { height: 15%; }
-                }
-                .equalizer-bar {
-                    animation: equalize 0.8s ease-in-out infinite;
-                }
-                [contenteditable]:empty:before {
-                    content: attr(placeholder);
-                    color: #9ca3af;
-                    pointer-events: none;
-                    display: block;
-                }
-            `}</style>
-
-            <div className="bg-white p-8 rounded-lg shadow-sm border border-gray-200">
-                <h2 className="text-2xl font-bold text-[#002B5C] mb-4 flex items-center">
-                    <Award className="w-6 h-6 mr-2" /> Preparación Teórica - Generador de Audio de Estudio
-                </h2>
-                <p className="text-gray-600 text-sm mb-6">
-                    Pega tus apuntes o sube un PDF del manual oficial de la provincia de Corrientes. El sistema extraerá el texto, aplicará filtros de limpieza estricta y lo convertirá a voz con acento argentino.
-                </p>
-
-                <div className="space-y-6">
-                    {/* Panel de Carga de PDF */}
-                    <div className="p-4 bg-slate-50 border border-gray-200 rounded-xl flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-inner">
-                        <div className="flex-1">
-                            <span className="block text-sm font-semibold text-gray-800">📁 Extraer texto desde un PDF oficial:</span>
-                            <span className="block text-xs text-gray-500 mt-0.5">Sube tu manual de estudio para extraer páginas seleccionadas automáticamente.</span>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-3">
-                            <label className="bg-white border border-gray-300 hover:border-gray-400 text-gray-700 font-semibold px-4 py-2.5 rounded cursor-pointer transition text-xs shadow-sm flex items-center">
-                                <span>{pdfFile ? pdfFile.name : "Seleccionar PDF"}</span>
-                                <input 
-                                    type="file" 
-                                    accept=".pdf" 
-                                    className="hidden" 
-                                    onChange={handlePdfFileChange}
-                                />
-                            </label>
-                            {pdfFile && (
-                                <>
-                                    <div className="flex items-center space-x-1.5 text-xs text-gray-600">
-                                        <span>Desde Pág:</span>
-                                        <input 
-                                            type="number" 
-                                            min="1" 
-                                            max={pdfTotalPages || 999}
-                                            className="w-14 p-1.5 border rounded text-center" 
-                                            value={pdfFromPage} 
-                                            onChange={(e) => setPdfFromPage(Math.max(1, Number(e.target.value)))}
-                                        />
-                                        <span>hasta:</span>
-                                        <input 
-                                            type="number" 
-                                            min="1" 
-                                            max={pdfTotalPages || 999}
-                                            className="w-14 p-1.5 border rounded text-center" 
-                                            value={pdfToPage} 
-                                            onChange={(e) => setPdfToPage(Math.max(1, Number(e.target.value)))}
-                                        />
-                                        {pdfTotalPages && <span className="text-[10px] text-gray-400">(de {pdfTotalPages})</span>}
-                                    </div>
-                                </>
-                            )}
-                        </div>
-                    </div>
-
-                    {/* Previsualizador de márgenes PDF */}
-                    {pdfFile && pdfDoc && (
-                        <div className="bg-slate-50 border border-slate-200 rounded-xl p-6 shadow-sm grid grid-cols-1 lg:grid-cols-2 gap-8">
-                            {/* Columna Izquierda: Canvas Preview con Overlay */}
-                            <div className="flex flex-col items-center">
-                                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-3 text-center">
-                                    Vista Previa (Pág. {pdfFromPage})
-                                </h4>
-                                <div className="relative border rounded shadow bg-white max-w-full overflow-hidden flex justify-center items-center">
-                                    <canvas ref={canvasRef} className="max-w-full" style={{ maxHeight: '420px', width: 'auto', height: 'auto' }} />
-                                    
-                                    {/* Guías de márgenes */}
-                                    <div 
-                                        className="absolute left-0 right-0 border-t border-dashed border-red-500 pointer-events-none w-full" 
-                                        style={{ top: `${currentMargins.top}%` }}
-                                    />
-                                    <div 
-                                        className="absolute left-0 right-0 border-b border-dashed border-red-500 pointer-events-none w-full" 
-                                        style={{ bottom: `${currentMargins.bottom}%` }}
-                                    />
-                                    <div 
-                                        className="absolute top-0 bottom-0 border-l border-dashed border-red-500 pointer-events-none h-full" 
-                                        style={{ left: `${currentMargins.left}%` }}
-                                    />
-                                    <div 
-                                        className="absolute top-0 bottom-0 border-r border-dashed border-red-500 pointer-events-none h-full" 
-                                        style={{ right: `${currentMargins.right}%` }}
-                                    />
-                                    
-                                    {/* Zona de exclusión (Sombreado exterior) */}
-                                    <div className="absolute top-0 left-0 right-0 bg-red-500/10 pointer-events-none w-full" style={{ height: `${currentMargins.top}%` }} />
-                                    <div className="absolute bottom-0 left-0 right-0 bg-red-500/10 pointer-events-none w-full" style={{ height: `${currentMargins.bottom}%` }} />
-                                    <div className="absolute top-0 bottom-0 left-0 bg-red-500/10 pointer-events-none h-full" style={{ width: `${currentMargins.left}%` }} />
-                                    <div className="absolute top-0 bottom-0 right-0 bg-red-500/10 pointer-events-none h-full" style={{ width: `${currentMargins.right}%` }} />
-                                </div>
-                                <span className="text-[10px] text-slate-400 mt-2 text-center">
-                                    Las áreas sombreadas en rojo se excluirán del texto extraído.
-                                </span>
-                            </div>
-
-                            {/* Columna Derecha: Configuración de Márgenes */}
-                            <div className="flex flex-col justify-between space-y-4">
-                                <div>
-                                    <span className="block text-sm font-semibold text-slate-800 mb-1">📐 Reglas de Márgenes de Extracción:</span>
-                                    <span className="block text-xs text-slate-500 mb-4">Ajusta los porcentajes de exclusión para ignorar encabezados, pies de página o márgenes laterales.</span>
-                                    
-                                    <div className="flex items-center space-x-3 mb-6 bg-white p-3 border rounded-lg">
-                                        <input 
-                                            type="checkbox" 
-                                            id="diffOddEven"
-                                            className="w-4 h-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded cursor-pointer"
-                                            checked={differentOddEven}
-                                            onChange={(e) => setDifferentOddEven(e.target.checked)}
-                                        />
-                                        <label htmlFor="diffOddEven" className="text-xs text-slate-700 font-semibold cursor-pointer select-none">
-                                            Márgenes diferentes para páginas pares e impares
-                                        </label>
-                                    </div>
-
-                                    {differentOddEven && (
-                                        <div className="mb-4 text-xs font-bold px-3 py-1.5 rounded-full inline-block bg-blue-100 text-blue-800">
-                                            Ajustando márgenes de páginas {pdfFromPage % 2 === 1 ? 'IMPARES (1, 3, ...)' : 'PARES (2, 4, ...)'}
-                                        </div>
-                                    )}
-
-                                    <div className="space-y-4 bg-white p-4 border rounded-xl shadow-inner">
-                                        <div>
-                                            <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1">
-                                                <span>Margen Superior:</span>
-                                                <span className="font-mono text-red-600">{currentMargins.top}%</span>
-                                            </div>
-                                            <input 
-                                                type="range" min="0" max="45" step="1"
-                                                className="w-full accent-red-500 h-1.5 rounded bg-slate-200 cursor-pointer"
-                                                value={currentMargins.top}
-                                                onChange={(e) => handleMarginChange('top', Number(e.target.value))}
-                                            />
-                                        </div>
-
-                                        <div>
-                                            <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1">
-                                                <span>Margen Inferior:</span>
-                                                <span className="font-mono text-red-600">{currentMargins.bottom}%</span>
-                                            </div>
-                                            <input 
-                                                type="range" min="0" max="45" step="1"
-                                                className="w-full accent-red-500 h-1.5 rounded bg-slate-200 cursor-pointer"
-                                                value={currentMargins.bottom}
-                                                onChange={(e) => handleMarginChange('bottom', Number(e.target.value))}
-                                            />
-                                        </div>
-
-                                        <div>
-                                            <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1">
-                                                <span>Margen Izquierdo:</span>
-                                                <span className="font-mono text-red-600">{currentMargins.left}%</span>
-                                            </div>
-                                            <input 
-                                                type="range" min="0" max="35" step="1"
-                                                className="w-full accent-red-500 h-1.5 rounded bg-slate-200 cursor-pointer"
-                                                value={currentMargins.left}
-                                                onChange={(e) => handleMarginChange('left', Number(e.target.value))}
-                                            />
-                                        </div>
-
-                                        <div>
-                                            <div className="flex justify-between text-xs font-semibold text-slate-700 mb-1">
-                                                <span>Margen Derecho:</span>
-                                                <span className="font-mono text-red-600">{currentMargins.right}%</span>
-                                            </div>
-                                            <input 
-                                                type="range" min="0" max="35" step="1"
-                                                className="w-full accent-red-500 h-1.5 rounded bg-slate-200 cursor-pointer"
-                                                value={currentMargins.right}
-                                                onChange={(e) => handleMarginChange('right', Number(e.target.value))}
-                                            />
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <div className="pt-4 border-t border-slate-200 flex justify-between items-center text-xs text-slate-500">
-                                    <span>Páginas a extraer: {pdfFromPage} a {pdfToPage}</span>
-                                    <button 
-                                        onClick={handleExtractPdfText}
-                                        disabled={isExtracting}
-                                        className="bg-blue-600 hover:bg-blue-700 text-white font-bold px-6 py-2.5 rounded-lg transition shadow disabled:bg-slate-300 disabled:cursor-not-allowed"
-                                    >
-                                        {isExtracting ? "Procesando..." : "Aplicar y Extraer Texto"}
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
-                    )}
-
-                    {/* Checkbox Filtros Exclusión Estricta */}
-                    <div className="flex items-start space-x-3 bg-blue-50/50 p-4 border border-blue-100 rounded-lg">
-                        <input 
-                            type="checkbox" 
-                            id="strictFilters"
-                            className="mt-0.5 w-4 h-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded cursor-pointer"
-                            checked={enableStrictFilters}
-                            onChange={(e) => setEnableStrictFilters(e.target.checked)}
-                        />
-                        <label htmlFor="strictFilters" className="text-xs text-gray-700 font-medium cursor-pointer select-none leading-relaxed">
-                            <strong>Filtros de limpieza del texto (exclusión estricta)</strong>: Al extraer del PDF, elimina automáticamente los encabezados repetitivos del manual de oficiales, números de página (ej. <i>\"P. 70\"</i>), pies de página, títulos aislados de <i>\"NOTAS\"</i>, cuadros en blanco y marcas de agua. Esto evita que la voz lea metadatos repetitivos en cada cambio de página.
-                        </label>
-                    </div>
-
-                    <div>
-                        <div className="flex justify-between items-center mb-2">
-                            <label className="text-sm font-semibold text-gray-700">Texto Teórico a Procesar:</label>
-                            <div className="flex items-center space-x-4">
-                                <button 
-                                    onClick={loadSampleText}
-                                    className="text-xs text-blue-600 hover:underline font-semibold"
-                                >
-                                    Cargar Ejemplo del Manual
-                                </button>
-                            </div>
-                        </div>
-
-                        {/* Barra de Herramientas de Formato */}
-                        <div className="flex flex-wrap items-center justify-between gap-2 p-2 bg-slate-100 border border-slate-300 border-b-0 rounded-t-lg shadow-sm">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                                <button 
-                                    onClick={() => execFormat('bold')} 
-                                    className="p-1.5 bg-white border border-slate-200 rounded text-slate-700 hover:bg-slate-50 hover:text-slate-900 shadow-sm flex items-center justify-center transition-colors min-w-[32px] h-8" 
-                                    title="Negrita"
-                                >
-                                    <Bold size={16} />
-                                </button>
-                                <button 
-                                    onClick={() => execFormat('italic')} 
-                                    className="p-1.5 bg-white border border-slate-200 rounded text-slate-700 hover:bg-slate-50 hover:text-slate-900 shadow-sm flex items-center justify-center transition-colors min-w-[32px] h-8" 
-                                    title="Cursiva"
-                                >
-                                    <Italic size={16} />
-                                </button>
-                                <button 
-                                    onClick={() => execFormat('underline')} 
-                                    className="p-1.5 bg-white border border-slate-200 rounded text-slate-700 hover:bg-slate-50 hover:text-slate-900 shadow-sm flex items-center justify-center transition-colors min-w-[32px] h-8" 
-                                    title="Subrayado"
-                                >
-                                    <Underline size={16} />
-                                </button>
-                                <button 
-                                    onClick={() => execFormat('backColor', '#fef08a')} 
-                                    className="p-1.5 bg-white border border-slate-200 rounded text-slate-700 hover:bg-slate-50 hover:text-slate-900 shadow-sm flex items-center justify-center transition-colors min-w-[32px] h-8" 
-                                    title="Resaltar Amarillo"
-                                >
-                                    <Highlighter size={16} className="text-yellow-600" />
-                                </button>
-
-                                <div className="w-px h-6 bg-slate-300 mx-1.5"></div>
-
-                                <button 
-                                    onClick={() => execFormat('justifyLeft')} 
-                                    className="p-1.5 bg-white border border-slate-200 rounded text-slate-700 hover:bg-slate-50 hover:text-slate-900 shadow-sm flex items-center justify-center transition-colors min-w-[32px] h-8" 
-                                    title="Alinear Izquierda"
-                                >
-                                    <AlignLeft size={16} />
-                                </button>
-                                <button 
-                                    onClick={() => execFormat('justifyCenter')} 
-                                    className="p-1.5 bg-white border border-slate-200 rounded text-slate-700 hover:bg-slate-50 hover:text-slate-900 shadow-sm flex items-center justify-center transition-colors min-w-[32px] h-8" 
-                                    title="Centrar"
-                                >
-                                    <AlignCenter size={16} />
-                                </button>
-                                <button 
-                                    onClick={() => execFormat('justifyRight')} 
-                                    className="p-1.5 bg-white border border-slate-200 rounded text-slate-700 hover:bg-slate-50 hover:text-slate-900 shadow-sm flex items-center justify-center transition-colors min-w-[32px] h-8" 
-                                    title="Alinear Derecha"
-                                >
-                                    <AlignRight size={16} />
-                                </button>
-                                <button 
-                                    onClick={() => execFormat('justifyFull')} 
-                                    className="p-1.5 bg-white border border-slate-200 rounded text-slate-700 hover:bg-slate-50 hover:text-slate-900 shadow-sm flex items-center justify-center transition-colors min-w-[32px] h-8" 
-                                    title="Justificar"
-                                >
-                                    <AlignJustify size={16} />
-                                </button>
-                                <div className="w-px h-6 bg-slate-200 mx-1"></div>
-                                <button 
-                                    onClick={() => setEditorFontSize(prev => prev === 'text-lg' ? 'text-base' : prev === 'text-base' ? 'text-sm' : 'text-xs')} 
-                                    className="p-1.5 bg-white border border-slate-200 rounded text-slate-700 hover:bg-slate-50 font-bold text-xs shadow-sm flex items-center justify-center transition-colors min-w-[32px] h-8" 
-                                    title="Reducir tamaño de letra"
-                                >
-                                    A-
-                                </button>
-                                <button 
-                                    onClick={() => setEditorFontSize(prev => prev === 'text-xs' ? 'text-sm' : prev === 'text-sm' ? 'text-base' : 'text-lg')} 
-                                    className="p-1.5 bg-white border border-slate-200 rounded text-slate-700 hover:bg-slate-50 font-bold text-xs shadow-sm flex items-center justify-center transition-colors min-w-[32px] h-8" 
-                                    title="Agrandar tamaño de letra"
-                                >
-                                    A+
-                                </button>
-                            </div>
-                            
-                            <button 
-                                onClick={handleSaveText}
-                                className="bg-[#002B5C] hover:bg-blue-900 text-white font-bold py-1.5 px-3.5 rounded text-xs flex items-center transition shadow-sm h-8 cursor-pointer"
-                            >
-                                <Save size={14} className="mr-1.5" /> Guardar en Historial
-                            </button>
-                        </div>
-
-                        {/* Editor de Texto Enriquecido */}
-                        <div 
-                            ref={editorRef}
-                            contentEditable={true}
-                            onInput={handleEditorInput}
-                            className={`w-full h-64 p-4 border border-gray-300 rounded-b-lg focus:outline-none focus:ring-2 focus:ring-[#002B5C] focus:border-transparent font-sans text-gray-800 leading-relaxed ${editorFontSize} overflow-y-auto bg-white shadow-inner`}
-                            placeholder="El texto extraído aparecerá aquí. También puedes pegar tu propio texto directamente y darle formato..."
-                            style={{ minHeight: '16rem' }}
-                        />
-
-                        <div className="flex justify-between text-xs text-gray-400 mt-1 select-none">
-                            <span className={plainText.length > maxCharacters ? "text-red-500 font-bold" : "text-gray-400"}>
-                                {plainText.length.toLocaleString('es-AR')} / {maxCharacters.toLocaleString('es-AR')} caracteres
-                            </span>
-                            <span>{wordCount.toLocaleString('es-AR')} palabras | Duración estimada: {estimatedDuration}</span>
-                        </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                        <div>
-                            <label className="block text-sm font-semibold text-gray-700 mb-2">Velocidad de Lectura:</label>
-                            <select 
-                                className="w-full p-3 border border-gray-300 rounded focus:ring-2 focus:ring-[#002B5C] text-sm"
-                                value={speed}
-                                onChange={(e) => setSpeed(e.target.value)}
-                            >
-                                <option value="0.8">0.8x - Lenta</option>
-                                <option value="1.0">1.0x - Normal</option>
-                                <option value="1.2">1.2x - Rápida</option>
-                            </select>
-                        </div>
-
-                        <div>
-                            <label className="block text-sm font-semibold text-gray-700 mb-2">Motor de Voz:</label>
-                            <select 
-                                className="w-full p-3 border border-gray-300 rounded focus:ring-2 focus:ring-[#002B5C] text-sm"
-                                value={engine}
-                                onChange={(e) => setEngine(e.target.value)}
-                            >
-                                <option value="neural">Voz Neuronal Argentina (Descargar MP3)</option>
-                                <option value="system">Voz Local del Navegador (Instantánea)</option>
-                            </select>
-                        </div>
-
-                        <div className="flex flex-col justify-end">
-                            <button 
-                                onClick={handleGenerate}
-                                disabled={isGenerating || isExtracting || !text.trim()}
-                                className="w-full bg-[#002B5C] hover:bg-blue-900 text-white font-bold py-3.5 px-6 rounded-lg text-sm flex justify-center items-center transition-colors shadow disabled:bg-gray-300 disabled:cursor-not-allowed"
-                            >
-                                {isGenerating ? (
-                                    <>
-                                        <svg className="animate-spin -ml-1 mr-3 h-5 w-5 text-white" fill="none" viewBox="0 0 24 24">
-                                            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                                            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-                                        </svg>
-                                        Procesando Audio...
-                                    </>
-                                ) : (
-                                    <>
-                                        <Play className="w-4 h-4 mr-2" /> Generar Audio para Estudio
-                                    </>
-                                )}
-                            </button>
-                        </div>
-                    </div>
-
-                    {error && (
-                        <div className="p-4 bg-amber-50 border border-amber-200 rounded text-amber-800 text-xs leading-relaxed shadow-sm">
-                            {error}
-                        </div>
-                    )}
-                </div>
-            </div>
-
-            {/* Custom Audio Player Card */}
-            {(mp3Url || playing) && (
-                <div className="bg-gradient-to-r from-[#001f40] to-[#002B5C] p-6 rounded-2xl shadow-lg border border-[#002B5C] text-white flex flex-col space-y-4">
-                    <div className="flex flex-col md:flex-row items-center justify-between space-y-4 md:space-y-0">
-                        <div className="flex items-center space-x-6">
-                            <div className="p-4 bg-white/10 rounded-full backdrop-blur-sm border border-white/10">
-                                {playing ? (
-                                    <div className="flex items-end justify-center space-x-1 w-8 h-8">
-                                        {[...Array(5)].map((_, i) => (
-                                            <div 
-                                                key={i} 
-                                                className="w-1 bg-yellow-400 rounded-full equalizer-bar" 
-                                                style={{ 
-                                                    animationDelay: `${i * 0.1}s`,
-                                                    animationDuration: `${0.5 + (i % 2) * 0.2}s`,
-                                                    height: '30%'
-                                                }}
-                                            />
-                                        ))}
-                                    </div>
-                                ) : (
-                                    <Award className="w-8 h-8 text-yellow-400" />
-                                )}
-                            </div>
-                            <div>
-                                <h3 className="font-bold text-lg">Reproductor de Audio de Estudio</h3>
-                                <p className="text-xs text-gray-300 mt-1">
-                                    {mp3Url ? "Voz Neuronal Argentina - Archivo MP3 de Alta Calidad" : `Voz Local del Navegador: ${activeVoice ? activeVoice.name : 'Español'}`}
-                                </p>
-                            </div>
-                        </div>
-
-                        <div className="flex items-center space-x-4">
-                            <button 
-                                onClick={togglePlayback}
-                                className="bg-yellow-400 hover:bg-yellow-500 text-gray-900 font-bold px-6 py-2.5 rounded-full text-sm flex items-center transition-colors shadow"
-                            >
-                                {playing ? "PAUSAR" : "REPRODUCIR"}
-                            </button>
-                            <button 
-                                onClick={stopPlayback}
-                                className="bg-white/10 hover:bg-white/20 border border-white/20 text-white font-semibold px-5 py-2.5 rounded-full text-sm transition-colors"
-                            >
-                                DETENER
-                            </button>
-                            {mp3Url && (
-                                <a 
-                                    href={mp3Url} 
-                                    download="preparacion-teorica.mp3"
-                                    className="bg-green-600 hover:bg-green-700 text-white font-bold px-6 py-2.5 rounded-full text-sm flex items-center transition-colors shadow border border-green-500"
-                                >
-                                    DESCARGAR MP3
-                                </a>
-                            )}
-                        </div>
-                    </div>
-
-                    {/* Progress Bar & Seek Slider */}
-                    <div className="flex items-center space-x-4 w-full bg-black/20 p-3 rounded-lg border border-white/5">
-                        <span className="text-xs font-mono select-none tabular-nums">{formatAudioTime(displayCurrentTime)}</span>
-                        
-                        <div 
-                            onClick={handleProgressBarClick} 
-                            className={`group relative flex-1 h-2 bg-white/20 rounded-full cursor-pointer flex items-center ${!mp3Url ? 'opacity-55 cursor-not-allowed pointer-events-none' : ''}`}
-                        >
-                            <div 
-                                className="absolute top-0 left-0 h-full bg-yellow-400 rounded-full" 
-                                style={{ width: `${(displayProgressValue / (displayProgressMax || 100)) * 100}%` }}
-                            ></div>
-                            <div 
-                                className="absolute w-3.5 h-3.5 bg-white rounded-full shadow border-2 border-yellow-400 -translate-x-1/2 opacity-0 group-hover:opacity-100 transition-opacity duration-200 pointer-events-none" 
-                                style={{ left: `${(displayProgressValue / (displayProgressMax || 100)) * 100}%` }}
-                            ></div>
-                        </div>
-                        
-                        <span className="text-xs font-mono select-none tabular-nums">{formatAudioTime(displayDuration)}</span>
-                    </div>
-                </div>
-            )}
-
-            {mp3Url && (
-                <audio 
-                    ref={audioRef} 
-                    src={mp3Url} 
-                    onEnded={() => setPlaying(false)} 
-                    onTimeUpdate={(e) => setAudioCurrentTime(e.target.currentTime)}
-                    onLoadedMetadata={(e) => setAudioDuration(e.target.duration)}
-                    style={{ display: 'none' }}
-                />
-            )}
-
-            {/* Historial de Apuntes y Textos Teóricos */}
-            <div className="bg-slate-50 p-6 rounded-xl border border-slate-200 mt-8">
-                <div className="flex justify-between items-center mb-4 border-b border-slate-200 pb-2">
-                    <h3 className="text-sm font-bold text-slate-800 flex items-center">
-                        <FileText className="w-4 h-4 mr-2 text-blue-600" /> Historial de Textos Teóricos Guardados
-                    </h3>
-                    {savedTexts.length > 0 && (
-                        <button 
-                            onClick={() => {
-                                if (window.confirm("¿Seguro que deseas borrar todo el historial de apuntes teóricos?")) {
-                                    storageService.clearTheoryHistory();
-                                    setSavedTexts([]);
-                                    setActiveTextId(null);
-                                }
-                            }}
-                            className="text-[10px] text-red-500 hover:text-red-700 font-semibold border border-red-200 rounded px-2.5 py-1 hover:bg-red-50 transition"
-                        >
-                            Borrar Todo
-                        </button>
-                    )}
-                </div>
-
-                {savedTexts.length === 0 ? (
-                    <p className="text-center text-xs text-slate-400 py-6">No tienes apuntes teóricos guardados en el historial.</p>
-                ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        {savedTexts.map((item) => (
-                            <div 
-                                key={item.id}
-                                className={`p-4 rounded-xl border bg-white shadow-sm flex flex-col justify-between transition hover:border-blue-300 ${activeTextId === item.id ? 'border-blue-500 ring-2 ring-blue-50' : 'border-slate-200'}`}
-                            >
-                                <div className="mb-3">
-                                    <div className="flex justify-between items-start gap-2">
-                                        <h4 className="font-bold text-xs text-slate-700 truncate max-w-[70%]" title={item.title}>
-                                            {item.title}
-                                        </h4>
-                                        <span className="text-[9px] text-slate-400 font-mono whitespace-nowrap">{item.timestamp}</span>
-                                    </div>
-                                    <p className="text-[10px] text-slate-400 line-clamp-2 mt-1.5 leading-relaxed">
-                                        {stripHtml(item.content)}
-                                    </p>
-                                </div>
-                                <div className="flex justify-end space-x-3 pt-2 border-t border-slate-100 text-[10px] font-bold">
-                                    <button 
-                                        onClick={() => {
-                                            setText(item.content);
-                                            setActiveTextId(item.id);
-                                            setError(`Cargado del historial: "${item.title}"`);
-                                        }}
-                                        className="text-blue-600 hover:text-blue-800 transition"
-                                    >
-                                        Cargar
-                                    </button>
-                                    <span className="text-slate-200 select-none">|</span>
-                                    <button 
-                                        onClick={() => {
-                                            if (window.confirm(`¿Seguro que deseas eliminar "${item.title}" del historial?`)) {
-                                                storageService.deleteTheoryNote(item.id);
-                                                setSavedTexts(storageService.getTheoryHistory());
-                                                if (activeTextId === item.id) setActiveTextId(null);
-                                            }
-                                        }}
-                                        className="text-red-500 hover:text-red-700 transition"
-                                    >
-                                        Eliminar
-                                    </button>
-                                </div>
-                            </div>
-                        ))}
-                    </div>
-                )}
-            </div>
+        <div className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-12 shadow-sm flex flex-col items-center justify-center min-h-[360px] animate-pulse">
+            <div className="w-12 h-12 rounded-full border-4 border-blue-200 dark:border-blue-900 border-t-blue-600 dark:border-t-blue-400 animate-spin mb-4" />
+            <h3 className="text-base font-semibold text-slate-800 dark:text-slate-100">
+                Cargando Preparación Teórica...
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                Inicializando módulo de estudio, extractor de PDF y síntesis de voz
+            </p>
         </div>
     );
-};
+}
 
 // ==========================================
 // 6. COMPONENTE PRINCIPAL (APP)
@@ -4401,7 +2805,11 @@ export default function App() {
                 >
                     {activeTab === 'simulador' && <Simulador />}
                     {activeTab === 'entrenamiento' && <Entrenamiento history={history} onAddHistory={handleAddHistory} theme={theme} />}
-                    {activeTab === 'teoria' && <PreparacionTeorica />}
+                    {activeTab === 'teoria' && (
+                        <Suspense fallback={<TheoryLoadingFallback />}>
+                            <PreparacionTeorica />
+                        </Suspense>
+                    )}
                 </ErrorBoundary>
             </main>
         </div>
