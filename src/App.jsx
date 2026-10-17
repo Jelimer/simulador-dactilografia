@@ -1931,6 +1931,14 @@ const HandsKeyboardInteractive = React.memo(({ expectedChar, anchorKey }) => {
     );
 });
 
+const TRAINING_SECTIONS = Object.entries(
+    TRAINING_LESSONS.reduce((acc, l) => {
+        if (!acc[l.section]) acc[l.section] = [];
+        acc[l.section].push(l);
+        return acc;
+    }, {})
+);
+
 const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
     const history = useMemo(() => Array.isArray(rawHistory) ? rawHistory : [], [rawHistory]);
     const [lessonId, setLessonId] = useState(1);
@@ -1941,6 +1949,7 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
     const [typedCount, setTypedCount] = useState(0); 
     const [errors, setErrors] = useState(0);
     const [startTime, setStartTime] = useState(null);
+    const startTimeRef = useRef(null);
     const [metrics, setMetrics] = useState(null);
     const [replayData, setReplayData] = useState(null);
     const [charsWithErrors, setCharsWithErrors] = useState({});
@@ -2000,15 +2009,36 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
         setTypedCount(0);
         setErrors(0);
         setStartTime(null);
+        startTimeRef.current = null;
         setCharsWithErrors({});
         setIsHoldingRequiredKey(false);
         setPhase('typing');
     };
 
+    // Indexación O(1) de historial por lección
+    const historyByLesson = useMemo(() => {
+        const map = new Map();
+        for (const h of history) {
+            if (h && typeof h.lessonId !== 'undefined' && h.lessonId !== null) {
+                const numKey = Number(h.lessonId);
+                const normalizedId = !Number.isNaN(numKey) ? numKey : h.lessonId;
+                let list = map.get(normalizedId);
+                if (!list) {
+                    list = [];
+                    map.set(normalizedId, list);
+                }
+                list.push(h);
+            }
+        }
+        return map;
+    }, [history]);
+
     // Timeline filter states
     const allAttempts = useMemo(() => {
-        return history.filter(item => item && item.lessonId === lessonId);
-    }, [history, lessonId]);
+        const numKey = Number(lessonId);
+        const normalizedId = !Number.isNaN(numKey) ? numKey : lessonId;
+        return historyByLesson.get(normalizedId) || [];
+    }, [historyByLesson, lessonId]);
 
     const [startIndex, setStartIndex] = useState(0);
     const [endIndex, setEndIndex] = useState(0);
@@ -2052,7 +2082,7 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
 
     useEffect(() => {
         const handleBlur = () => {
-            if (lessonId === 16 || lessonId === 17 || lessonId === 31 || lessonId === 32) {
+            if (lessonId === 16 || lessonId === 17 || lessonId === 31 || lessonId === 32 || lessonId === 47 || lessonId === 48) {
                 setIsHoldingRequiredKey(false);
             }
         };
@@ -2103,6 +2133,7 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
                 setTypedCount(0);
                 setErrors(0);
                 setStartTime(null);
+                startTimeRef.current = null;
                 setCharsWithErrors({});
                 setPhase('typing');
             } else {
@@ -2136,7 +2167,11 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
 
         const expectedChar = lesson.text[typedCount];
 
-        if (!startTime) setStartTime(Date.now());
+        if (!startTimeRef.current) {
+            const now = Date.now();
+            startTimeRef.current = now;
+            setStartTime(now);
+        }
 
         if (e.key === expectedChar) {
             // Reproducir sonido de acierto
@@ -2148,7 +2183,8 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
             // ¿Completó todo el texto?
             if (newCount === lesson.text.length) {
                 const endTime = Date.now();
-                const durationSecs = (endTime - startTime) / 1000;
+                const effectiveStart = startTimeRef.current || startTime || endTime;
+                const durationSecs = Math.max(0.5, (endTime - effectiveStart) / 1000);
                 const totalChars = lesson.text.length;
                 
                 const wpm = (totalChars / 5) / (durationSecs / 60);
@@ -2194,6 +2230,9 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
                     errorChars: errors,
                     errorIndices: charsWithErrors
                 });
+                setIsHoldingRequiredKey(false);
+                setStartTime(null);
+                startTimeRef.current = null;
                 setPhase('results');
             }
         } else {
@@ -2212,8 +2251,8 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
 
     const handleKeyUp = (e) => {
         if (phase !== 'typing') return;
-        if (lessonId === 16 || lessonId === 17 || lessonId === 31 || lessonId === 32) {
-            const requiredKey = (lessonId === 16 || lessonId === 31) ? 'j' : 'f';
+        if (lessonId === 16 || lessonId === 17 || lessonId === 31 || lessonId === 32 || lessonId === 47 || lessonId === 48) {
+            const requiredKey = (lessonId === 16 || lessonId === 31 || lessonId === 47) ? 'j' : 'f';
             if (e.key.toLowerCase() === requiredKey) {
                 setIsHoldingRequiredKey(false);
             }
@@ -2226,6 +2265,7 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
         setTypedCount(0);
         setErrors(0);
         setStartTime(null);
+        startTimeRef.current = null;
         setCharsWithErrors({});
         setIsHoldingRequiredKey(false);
         
@@ -2332,13 +2372,7 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
                     )}
                     
                     <div className="space-y-10">
-                        {Object.entries(
-                            TRAINING_LESSONS.reduce((acc, l) => {
-                                if (!acc[l.section]) acc[l.section] = [];
-                                acc[l.section].push(l);
-                                return acc;
-                            }, {})
-                        ).map(([sectionName, lessons]) => (
+                        {TRAINING_SECTIONS.map(([sectionName, lessons]) => (
                             <div key={sectionName} className="border-t pt-8 first:border-t-0 first:pt-0">
                                 <h3 className="text-xl font-bold text-slate-800 mb-6 flex items-center">
                                     <span className="w-2.5 h-6 bg-blue-600 rounded-full mr-3 inline-block"></span>
@@ -2346,7 +2380,7 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
                                 </h3>
                                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
                                     {lessons.map((l) => {
-                                        const attempts = history.filter(h => h && h.lessonId === l.id);
+                                        const attempts = historyByLesson.get(l.id) || [];
                                         const bestStars = attempts.reduce((max, curr) => curr.stars > max ? curr.stars : max, 0);
                                         const completed = attempts.length > 0;
                                         
@@ -2486,7 +2520,7 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
                                     ></div>
                                 </div>
                             </div>
-                            <button onClick={() => setPhase('menu')} className="hover:text-red-500 font-semibold">Abandonar</button>
+                            <button onClick={() => { setStartTime(null); startTimeRef.current = null; setIsHoldingRequiredKey(false); setPhase('menu'); }} className="hover:text-red-500 font-semibold cursor-pointer">Abandonar</button>
                         </div>
                     </div>
 
@@ -2613,7 +2647,7 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
                                     </button>
                                 </div>
                             </div>
-                            <button onClick={() => setPhase('menu')} className="hover:text-red-500 font-semibold cursor-pointer">Abandonar</button>
+                            <button onClick={() => { setStartTime(null); startTimeRef.current = null; setIsHoldingRequiredKey(false); setPhase('menu'); }} className="hover:text-red-500 font-semibold cursor-pointer">Abandonar</button>
                         </div>
                     </div>
 
