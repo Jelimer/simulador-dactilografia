@@ -55,25 +55,64 @@ const splitTextIntoChunks = (text, maxLength = 180) => {
     return chunks;
 };
 
+const MAX_CACHE_ENTRIES = 40;
+const MAX_CACHE_BYTES = 2 * 1024 * 1024; // ~2 MB
+const ttsCache = new Map();
+let ttsCacheBytes = 0;
+
+export function clearTtsCache() {
+    ttsCache.clear();
+    ttsCacheBytes = 0;
+}
+
+function getCachedChunk(cacheKey) {
+    if (!ttsCache.has(cacheKey)) {
+        return null;
+    }
+    const buffer = ttsCache.get(cacheKey);
+    // Actualizar posición LRU moviendo al final del Map
+    ttsCache.delete(cacheKey);
+    ttsCache.set(cacheKey, buffer);
+    return buffer;
+}
+
+function setCachedChunk(cacheKey, buffer) {
+    if (!Buffer.isBuffer(buffer) || buffer.length > MAX_CACHE_BYTES) {
+        return;
+    }
+    if (ttsCache.has(cacheKey)) {
+        const prev = ttsCache.get(cacheKey);
+        ttsCacheBytes -= prev.length;
+        ttsCache.delete(cacheKey);
+    }
+    while ((ttsCache.size >= MAX_CACHE_ENTRIES || ttsCacheBytes + buffer.length > MAX_CACHE_BYTES) && ttsCache.size > 0) {
+        const oldestKey = ttsCache.keys().next().value;
+        const oldestBuffer = ttsCache.get(oldestKey);
+        ttsCacheBytes -= oldestBuffer.length;
+        ttsCache.delete(oldestKey);
+    }
+    ttsCache.set(cacheKey, buffer);
+    ttsCacheBytes += buffer.length;
+}
+
 export default async function handler(req, res) {
-    // Configuración CORS más segura
+    // Configuración CORS endurecida (sin Access-Control-Allow-Credentials; mantiene peticiones sin Origin)
     const allowedOrigins = ['https://simulador-dactilografia.vercel.app', 'http://localhost:5173', 'http://localhost:4173'];
     const origin = req.headers?.origin;
-    if (allowedOrigins.includes(origin)) {
+    res.setHeader('Vary', 'Origin');
+    if (origin && allowedOrigins.includes(origin)) {
         res.setHeader('Access-Control-Allow-Origin', origin);
-    } else {
-        // Fallback or deny depending on strictness. Let's allow local testing if no origin
-        res.setHeader('Access-Control-Allow-Origin', allowedOrigins[0]);
     }
-    
-    res.setHeader('Access-Control-Allow-Credentials', true);
-    res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,PATCH,DELETE,POST,PUT');
+
+    res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,POST');
     res.setHeader(
         'Access-Control-Allow-Headers',
         'X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version'
     );
 
-    if (req.method === 'OPTIONS') {
+    const method = req.method === undefined ? 'GET' : String(req.method).toUpperCase();
+
+    if (method === 'OPTIONS') {
         const response = res.status(200);
         if (response && typeof response.end === 'function') {
             response.end();
@@ -83,11 +122,16 @@ export default async function handler(req, res) {
         return;
     }
 
+    if (method !== 'GET' && method !== 'POST') {
+        res.setHeader('Allow', 'GET, POST, OPTIONS');
+        return res.status(405).json({ error: 'Método no permitido.' });
+    }
+
     try {
         let text = '';
         let speed = '1.0';
 
-        if (req.method === 'POST') {
+        if (method === 'POST') {
             let body = req.body;
             if (typeof Buffer !== 'undefined' && Buffer.isBuffer(body)) {
                 body = body.toString('utf-8');
@@ -100,10 +144,10 @@ export default async function handler(req, res) {
                 }
             }
             text = body?.text;
-            speed = body?.speed || '1.0';
+            speed = body?.speed ?? '1.0';
         } else {
             text = req.query?.text;
-            speed = req.query?.speed || '1.0';
+            speed = req.query?.speed ?? '1.0';
         }
 
         if (typeof text !== 'string' || !text.trim()) {
@@ -120,8 +164,8 @@ export default async function handler(req, res) {
             return res.status(400).json({ error: 'El parámetro de texto es obligatorio.' });
         }
 
-        const isNormalSpeed = speed === '1.0' || speed === '1' || speed === 1;
-        const speedParam = isNormalSpeed ? '1' : '0.8';
+        const parsed = Number(speed);
+        const speedParam = Number.isFinite(parsed) && parsed > 0 && parsed < 1 ? '0.8' : '1';
 
         const buffers = [];
         const BATCH_SIZE = 4;
@@ -130,6 +174,12 @@ export default async function handler(req, res) {
             const batch = chunks.slice(i, i + BATCH_SIZE);
             const batchBuffers = await Promise.all(
                 batch.map(async (chunk) => {
+                    const cacheKey = `${speedParam}:${chunk}`;
+                    const cached = getCachedChunk(cacheKey);
+                    if (cached) {
+                        return cached;
+                    }
+
                     const url = `https://translate.google.com/translate_tts?ie=UTF-8&tl=es-AR&client=tw-ob&q=${encodeURIComponent(chunk)}&ttsspeed=${speedParam}`;
                     const response = await fetch(url, {
                         headers: {
@@ -141,11 +191,18 @@ export default async function handler(req, res) {
                     });
 
                     if (!response.ok) {
+                        if (response.status === 429) {
+                            const rateLimitErr = new Error('El servicio de voz está saturado temporalmente (límite de solicitudes alcanzado). Intente nuevamente en unos segundos.');
+                            rateLimitErr.status = 429;
+                            throw rateLimitErr;
+                        }
                         throw new Error(`Error al obtener fragmento TTS. Status: ${response.status}`);
                     }
 
                     const arrayBuffer = await response.arrayBuffer();
-                    return Buffer.from(arrayBuffer);
+                    const buffer = Buffer.from(arrayBuffer);
+                    setCachedChunk(cacheKey, buffer);
+                    return buffer;
                 })
             );
             buffers.push(...batchBuffers);
@@ -159,6 +216,7 @@ export default async function handler(req, res) {
 
     } catch (error) {
         console.error('Error en TTS:', error);
-        res.status(500).json({ error: error.message || 'Error Interno del Servidor' });
+        const statusCode = error?.status === 429 ? 429 : 500;
+        res.status(statusCode).json({ error: error.message || 'Error Interno del Servidor' });
     }
 }

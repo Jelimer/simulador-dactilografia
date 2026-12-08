@@ -1,25 +1,52 @@
-import { useState, useEffect, useRef, useMemo } from 'react';
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import storageService from '../services/storage/storageService';
+import {
+    createTtsController,
+    getPreferredSpanishVoice,
+    splitTextIntoChunks
+} from '../services/audio/ttsService.js';
+import { sanitizeRichHtml, extractPlainText } from '../utils/htmlSanitizer.js';
 import { 
     Award, Bold, Italic, Underline, Highlighter, AlignLeft, AlignCenter, 
     AlignRight, AlignJustify, Save, FileText, Play 
 } from 'lucide-react';
 
+let pdfJsLoadPromise = null;
+
 const loadPdfJs = () => {
-    return new Promise((resolve, reject) => {
-        if (window.pdfjsLib) {
-            resolve(window.pdfjsLib);
-            return;
-        }
+    if (typeof window === 'undefined' || typeof document === 'undefined') {
+        return Promise.reject(new Error("PDF.js requiere un entorno de navegador."));
+    }
+    if (window.pdfjsLib) {
+        return Promise.resolve(window.pdfjsLib);
+    }
+    if (pdfJsLoadPromise) {
+        return pdfJsLoadPromise;
+    }
+
+    pdfJsLoadPromise = new Promise((resolve, reject) => {
         const script = document.createElement('script');
         script.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.min.js';
+        script.async = true;
         script.onload = () => {
-            window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.worker.min.js';
-            resolve(window.pdfjsLib);
+            if (window.pdfjsLib) {
+                window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.worker.min.js';
+                resolve(window.pdfjsLib);
+            } else {
+                script.remove();
+                pdfJsLoadPromise = null;
+                reject(new Error("No se pudo inicializar la librería PDF.js"));
+            }
         };
-        script.onerror = () => reject(new Error("No se pudo cargar la librería PDF.js"));
+        script.onerror = () => {
+            script.remove();
+            pdfJsLoadPromise = null;
+            reject(new Error("No se pudo cargar la librería PDF.js"));
+        };
         document.head.appendChild(script);
     });
+
+    return pdfJsLoadPromise;
 };
 
 const cleanExtractedText = (text, pageNum, enableStrictFilters) => {
@@ -66,17 +93,53 @@ const cleanExtractedText = (text, pageNum, enableStrictFilters) => {
     return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 };
 
-const extractTextFromPdf = async (file, fromPage, toPage, enableFilters, marginsConfig = { differentOddEven: false, marginsAll: { top: 0, bottom: 0, left: 0, right: 0 } }) => {
+const yieldToMain = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+const extractTextFromPdf = async (
+    file,
+    fromPage,
+    toPage,
+    enableFilters,
+    marginsConfig = { differentOddEven: false, marginsAll: { top: 0, bottom: 0, left: 0, right: 0 } },
+    options = {}
+) => {
+    const { isCancelled } = options;
+    const from = Number(fromPage);
+    const to = Number(toPage);
+
+    if (!Number.isFinite(from) || !Number.isFinite(to) || from < 1 || to < 1 || from > to) {
+        throw new Error("El rango de páginas es inválido: la página inicial debe ser menor o igual que la final.");
+    }
+
     const pdfjsLib = await loadPdfJs();
+    if (isCancelled?.()) {
+        return { text: "", totalPages: 0, cancelled: true };
+    }
+
     const arrayBuffer = await file.arrayBuffer();
+    if (isCancelled?.()) {
+        return { text: "", totalPages: 0, cancelled: true };
+    }
+
     const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+    if (isCancelled?.()) {
+        return { text: "", totalPages: pdf.numPages, cancelled: true };
+    }
     
     let fullText = "";
     const totalPages = pdf.numPages;
-    const start = Math.max(1, fromPage);
-    const end = Math.min(totalPages, toPage);
+    const start = Math.max(1, Math.floor(from));
+    const end = Math.min(totalPages, Math.floor(to));
+
+    if (start > end) {
+        throw new Error(`El rango de páginas excede el total del documento (${totalPages} páginas).`);
+    }
 
     for (let pageNum = start; pageNum <= end; pageNum++) {
+        if (isCancelled?.()) {
+            return { text: fullText, totalPages, cancelled: true };
+        }
+
         const page = await pdf.getPage(pageNum);
         const textContent = await page.getTextContent();
         
@@ -123,20 +186,27 @@ const extractTextFromPdf = async (file, fromPage, toPage, enableFilters, margins
         if (pageCleanedText) {
             fullText += (fullText ? "\n\n" : "") + pageCleanedText;
         }
+
+        if (pageNum < end) {
+            await yieldToMain();
+        }
     }
     
-    return { text: fullText, totalPages };
+    return { text: fullText, totalPages, cancelled: false };
 };
 
 const PreparacionTeorica = () => {
     const [text, setText] = useState('');
+    const [debouncedText, setDebouncedText] = useState('');
     const [speed, setSpeed] = useState('1.0');
     const [engine, setEngine] = useState('system'); // 'neural' o 'system'
-    const [isGenerating, setIsGenerating] = useState(false);
-    const [playing, setPlaying] = useState(false);
+    const [playbackState, setPlaybackState] = useState('idle'); // 'idle' | 'playing' | 'paused' | 'generating'
     const [mp3Url, setMp3Url] = useState('');
-    const [error, setError] = useState('');
+    const [feedback, setFeedback] = useState({ message: '', type: 'status' });
     const [availableVoices, setAvailableVoices] = useState([]);
+
+    const playing = playbackState === 'playing';
+    const isGenerating = playbackState === 'generating';
     
     // PDF related states
     const [pdfFile, setPdfFile] = useState(null);
@@ -161,10 +231,11 @@ const PreparacionTeorica = () => {
     const [localChunkIndex, setLocalChunkIndex] = useState(0);
     const [localTotalChunks, setLocalTotalChunks] = useState(0);
 
-    const playingRef = useRef(false);
+    const isMountedRef = useRef(true);
+    const renderTaskRef = useRef(null);
+    const ttsControllerRef = useRef(null);
     const canvasRef = useRef(null);
     const editorRef = useRef(null);
-    const utteranceRef = useRef(null);
 
     // History and versions of theoretical texts
     const [activeTextId, setActiveTextId] = useState(null);
@@ -172,7 +243,9 @@ const PreparacionTeorica = () => {
         const initial = storageService.getTheoryHistory();
         return Array.isArray(initial) ? initial : [];
     });
-    const savedTexts = Array.isArray(rawSavedTexts) ? rawSavedTexts : [];
+    const savedTexts = useMemo(() => (
+        Array.isArray(rawSavedTexts) ? rawSavedTexts : []
+    ), [rawSavedTexts]);
     const setSavedTexts = (val) => {
         _setSavedTexts(prev => {
             const resolved = typeof val === 'function' ? val(prev) : val;
@@ -183,25 +256,76 @@ const PreparacionTeorica = () => {
     const togglePlaybackRef = useRef(null);
     const [editorFontSize, setEditorFontSize] = useState('text-sm');
 
-    useEffect(() => {
-        playingRef.current = playing;
-    }, [playing]);
+    const getTtsController = useCallback(() => {
+        if (!ttsControllerRef.current) {
+            ttsControllerRef.current = createTtsController({
+                onChunkChange: (currentIdx, totalChunks) => {
+                    if (!isMountedRef.current) return;
+                    setLocalChunkIndex(currentIdx);
+                    setLocalTotalChunks(totalChunks);
+                },
+                onStateChange: (nextState) => {
+                    if (!isMountedRef.current) return;
+                    setPlaybackState(nextState);
+                },
+                onError: (err) => {
+                    if (!isMountedRef.current) return;
+                    const msg = err instanceof Error ? err.message : String(err || 'Error de reproducción de voz.');
+                    setFeedback({ message: msg, type: 'error' });
+                }
+            });
+        }
+        return ttsControllerRef.current;
+    }, []);
 
-    // Limpieza de URLs creadas para evitar fugas de memoria (P0-4)
+    // Limpieza de controlador, utterances y Blob URLs al desmontar
     useEffect(() => {
+        isMountedRef.current = true;
         return () => {
-            if (mp3Url) {
-                try { URL.revokeObjectURL(mp3Url); } catch { /* ignorar */ }
+            isMountedRef.current = false;
+            const controller = ttsControllerRef.current;
+            if (controller) {
+                controller.stop();
+                controller.setAudioElement(null);
+                controller.revokeAudioUrl();
+            }
+            if (typeof window !== 'undefined' && window.speechSynthesis) {
+                window.speechSynthesis.cancel();
             }
         };
+    }, []);
+
+    // Sincronizar referencia del elemento <audio> con el controlador TTS
+    useEffect(() => {
+        const controller = ttsControllerRef.current;
+        if (!controller) return;
+        if (mp3Url && audioRef.current) {
+            controller.setAudioElement(audioRef.current);
+        } else {
+            controller.setAudioElement(null);
+        }
     }, [mp3Url]);
+
+    // Debounce (~180ms) para métricas derivadas del editor sin parsear DOM en cada tecla o frame
+    useEffect(() => {
+        const timerId = setTimeout(() => {
+            setDebouncedText(text);
+        }, 180);
+        return () => clearTimeout(timerId);
+    }, [text]);
 
     // Atajos de teclado para el reproductor de audio
     useEffect(() => {
         const handleKeyDown = (e) => {
-            const isEditing = document.activeElement === editorRef.current || 
-                              document.activeElement?.tagName === 'INPUT' || 
-                              document.activeElement?.tagName === 'TEXTAREA';
+            const activeEl = document.activeElement;
+            const isEditing = activeEl === editorRef.current ||
+                              activeEl?.isContentEditable ||
+                              activeEl?.getAttribute?.('role') === 'textbox' ||
+                              activeEl?.tagName === 'INPUT' ||
+                              activeEl?.tagName === 'TEXTAREA' ||
+                              activeEl?.tagName === 'SELECT' ||
+                              activeEl?.tagName === 'BUTTON' ||
+                              activeEl?.tagName === 'A';
             if (isEditing) return;
 
             if (e.code === 'Space') {
@@ -209,68 +333,66 @@ const PreparacionTeorica = () => {
                 togglePlaybackRef.current?.();
             } else if (e.code === 'ArrowLeft' && audioRef.current && mp3Url) {
                 e.preventDefault();
-                audioRef.current.currentTime = Math.max(0, audioRef.current.currentTime - 5);
+                const nextTime = Math.max(0, audioRef.current.currentTime - 5);
+                audioRef.current.currentTime = nextTime;
+                setAudioCurrentTime(nextTime);
             } else if (e.code === 'ArrowRight' && audioRef.current && mp3Url) {
                 e.preventDefault();
-                audioRef.current.currentTime = Math.min(audioDuration || 9999, audioRef.current.currentTime + 5);
+                const nextTime = Math.min(audioDuration || 9999, audioRef.current.currentTime + 5);
+                audioRef.current.currentTime = nextTime;
+                setAudioCurrentTime(nextTime);
             }
         };
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [playing, mp3Url, audioDuration]);
+    }, [mp3Url, audioDuration]);
 
-    // Keep editor sync for loaded files (PDF / History)
+    // Sincronización segura del editor cuando el texto cambia desde PDF o Historial
     useEffect(() => {
         if (editorRef.current && document.activeElement !== editorRef.current) {
-            editorRef.current.innerHTML = text || "";
+            const safeHtml = sanitizeRichHtml(text || '');
+            if (editorRef.current.innerHTML !== safeHtml) {
+                editorRef.current.innerHTML = safeHtml;
+            }
         }
     }, [text]);
 
     // Cargar voces del sistema
     useEffect(() => {
+        if (typeof window === 'undefined' || !window.speechSynthesis) return undefined;
         const updateVoices = () => {
-            if (typeof window !== 'undefined' && window.speechSynthesis) {
-                setAvailableVoices(window.speechSynthesis.getVoices());
-            }
+            setAvailableVoices(window.speechSynthesis.getVoices() || []);
         };
         updateVoices();
-        if (typeof window !== 'undefined' && window.speechSynthesis) {
+        if (typeof window.speechSynthesis.addEventListener === 'function') {
+            window.speechSynthesis.addEventListener('voiceschanged', updateVoices);
+        } else {
             window.speechSynthesis.onvoiceschanged = updateVoices;
         }
         return () => {
-            if (typeof window !== 'undefined' && window.speechSynthesis) {
-                window.speechSynthesis.cancel();
+            if (typeof window.speechSynthesis.removeEventListener === 'function') {
+                window.speechSynthesis.removeEventListener('voiceschanged', updateVoices);
+            } else if (window.speechSynthesis.onvoiceschanged === updateVoices) {
+                window.speechSynthesis.onvoiceschanged = null;
             }
         };
     }, []);
 
     const activeVoice = useMemo(() => {
-        let v = availableVoices.find(voice => voice.lang.toLowerCase() === 'es-ar' || voice.lang.toLowerCase().replace('_', '-') === 'es-ar');
-        if (!v) v = availableVoices.find(voice => voice.lang.toLowerCase().startsWith('es'));
-        return v;
+        return getPreferredSpanishVoice(availableVoices);
     }, [availableVoices]);
 
     const maxCharacters = useMemo(() => {
         return engine === 'system' ? 100000 : 15000;
     }, [engine]);
 
-    const stripHtml = (html) => {
-        if (!html) return "";
-        if (typeof window === 'undefined') {
-            return html.replace(/<[^>]*>/g, '');
-        }
-        const tmp = document.createElement("DIV");
-        tmp.innerHTML = html;
-        return tmp.textContent || tmp.innerText || "";
-    };
-
     const plainText = useMemo(() => {
-        return stripHtml(text);
-    }, [text]);
+        return extractPlainText(debouncedText);
+    }, [debouncedText]);
 
     // Calcular palabras e info del texto
     const wordCount = useMemo(() => {
-        return plainText.trim() ? plainText.trim().split(/\s+/).length : 0;
+        return plainText ? plainText.split(/\s+/).length : 0;
     }, [plainText]);
 
     const estimatedDuration = useMemo(() => {
@@ -280,245 +402,223 @@ const PreparacionTeorica = () => {
         return `${m}m ${s}s`;
     }, [wordCount]);
 
-    const splitTextIntoChunks = (textToSplit, maxLength = 180) => {
-        const clean = textToSplit.replace(/\s+/g, ' ').trim();
-        if (clean.length <= maxLength) return [clean];
-        const chunks = [];
-        let current = "";
-        const sentences = clean.match(/[^.!?]+[.!?]+|[^.!?]+/g) || [clean];
-        for (let sentence of sentences) {
-            sentence = sentence.trim();
-            if (!sentence) continue;
-            if (current.length + sentence.length + 1 <= maxLength) {
-                current = current ? `${current} ${sentence}` : sentence;
-            } else {
-                if (current) chunks.push(current);
-                if (sentence.length > maxLength) {
-                    const words = sentence.split(' ');
-                    let sub = "";
-                    for (const word of words) {
-                        if (sub.length + word.length + 1 <= maxLength) {
-                            sub = sub ? `${sub} ${word}` : word;
-                        } else {
-                            if (sub) chunks.push(sub);
-                            sub = word;
-                        }
-                    }
-                    if (sub) current = sub;
-                } else {
-                    current = sentence;
-                }
-            }
-        }
-        if (current) chunks.push(current);
-        return chunks;
-    };
-
-    const speakTextNative = (textToSpeak, rate) => {
-        if (!window.speechSynthesis) return;
-        window.speechSynthesis.cancel();
-        
-        const plainTextToSpeak = stripHtml(textToSpeak);
-        const chunks = splitTextIntoChunks(plainTextToSpeak, 180);
-        setLocalTotalChunks(chunks.length);
-        setLocalChunkIndex(0);
-        let currentChunkIdx = 0;
-
-        const speakNext = () => {
-            if (currentChunkIdx >= chunks.length || !playingRef.current) {
-                setPlaying(false);
-                playingRef.current = false;
-                setLocalChunkIndex(0);
-                return;
-            }
-            
-            setLocalChunkIndex(currentChunkIdx);
-            const utterance = new SpeechSynthesisUtterance(chunks[currentChunkIdx]);
-            if (activeVoice) {
-                utterance.voice = activeVoice;
-            } else {
-                utterance.lang = 'es-AR';
-            }
-            utterance.rate = parseFloat(rate);
-            
-            utterance.onend = () => {
-                currentChunkIdx++;
-                setLocalChunkIndex(currentChunkIdx);
-                speakNext();
-            };
-            utterance.onerror = (e) => {
-                console.error("Speech synthesis utterance error", e);
-                if (e.error !== 'interrupted') {
-                    setPlaying(false);
-                    playingRef.current = false;
-                }
-            };
-            
-            utteranceRef.current = utterance;
-            window.speechSynthesis.speak(utterance);
-        };
-        
-        setTimeout(() => {
-            speakNext();
-        }, 100);
-    };
+    const savedTextPreviews = useMemo(() => {
+        return savedTexts.map((item) => extractPlainText(item.content || ''));
+    }, [savedTexts]);
 
     const handlePdfFileChange = async (e) => {
         const file = e.target.files[0];
         if (!file) return;
         setPdfFile(file);
         setIsExtracting(true);
-        setError("");
+        setFeedback({ message: '', type: 'status' });
         
         try {
             const pdfjsLib = await loadPdfJs();
             const arrayBuffer = await file.arrayBuffer();
             const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+            if (!isMountedRef.current) return;
             setPdfDoc(pdf);
             setPdfTotalPages(pdf.numPages);
             setPdfFromPage(1);
             setPdfToPage(Math.min(pdf.numPages, 3)); // Por defecto procesa las primeras 3 páginas
         } catch (err) {
             console.error(err);
-            setError("No se pudo cargar el archivo PDF. Asegúrate de que sea un archivo válido.");
+            if (!isMountedRef.current) return;
+            setFeedback({
+                message: "No se pudo cargar el archivo PDF. Asegúrate de que sea un archivo válido.",
+                type: 'error'
+            });
             setPdfFile(null);
             setPdfTotalPages(0);
             setPdfDoc(null);
         } finally {
-            setIsExtracting(false);
+            if (isMountedRef.current) {
+                setIsExtracting(false);
+            }
         }
     };
 
     const handleExtractPdfText = async () => {
         if (!pdfFile) return;
+
+        if (pdfFromPage > pdfToPage) {
+            setFeedback({
+                message: `El rango de páginas es inválido: "Desde Pág" (${pdfFromPage}) no puede ser mayor que "hasta" (${pdfToPage}).`,
+                type: 'error'
+            });
+            return;
+        }
+
         setIsExtracting(true);
-        setError("");
+        setFeedback({ message: '', type: 'status' });
         
         try {
-            const { text: extractedText } = await extractTextFromPdf(
+            const result = await extractTextFromPdf(
                 pdfFile, 
                 pdfFromPage, 
                 pdfToPage, 
                 enableStrictFilters, 
-                { differentOddEven, marginsAll, marginsOdd, marginsEven }
+                { differentOddEven, marginsAll, marginsOdd, marginsEven },
+                { isCancelled: () => !isMountedRef.current }
             );
-            setText(extractedText.substring(0, 100000));
-            setError(`Texto extraído exitosamente de las páginas ${pdfFromPage} a la ${pdfToPage}. Se importaron ${extractedText.length.toLocaleString('es-AR')} caracteres.`);
+            if (result.cancelled || !isMountedRef.current) return;
+
+            const safeExtracted = sanitizeRichHtml(result.text.substring(0, 100000));
+            setText(safeExtracted);
+            setFeedback({
+                message: `Texto extraído exitosamente de las páginas ${pdfFromPage} a la ${pdfToPage}. Se importaron ${result.text.length.toLocaleString('es-AR')} caracteres.`,
+                type: 'status'
+            });
         } catch (err) {
             console.error(err);
-            setError("Ocurrió un error al extraer el texto del PDF. Intenta de nuevo.");
+            if (!isMountedRef.current) return;
+            setFeedback({
+                message: err instanceof Error && err.message ? err.message : "Ocurrió un error al extraer el texto del PDF. Intenta de nuevo.",
+                type: 'error'
+            });
         } finally {
-            setIsExtracting(false);
+            if (isMountedRef.current) {
+                setIsExtracting(false);
+            }
+        }
+    };
+
+    const speakWithLocalVoice = async (plainTextToSpeak, fallbackPrefixMessage = '') => {
+        const controller = getTtsController();
+        controller.setAudioElement(null);
+        controller.revokeAudioUrl();
+        setMp3Url('');
+        setAudioCurrentTime(0);
+        setAudioDuration(0);
+        controller.setVoice(activeVoice);
+        try {
+            await controller.speak(plainTextToSpeak, parseFloat(speed) || 1.0);
+        } catch (speakErr) {
+            console.error("Error en síntesis de voz local:", speakErr);
+            if (!isMountedRef.current) return;
+            setPlaybackState('idle');
+            const localMsg = speakErr instanceof Error && speakErr.message
+                ? speakErr.message
+                : "La síntesis de voz local no está disponible en este navegador.";
+            setFeedback({
+                message: fallbackPrefixMessage ? `${fallbackPrefixMessage} (${localMsg})` : localMsg,
+                type: 'error'
+            });
         }
     };
 
     const handleGenerate = async () => {
-        if (!text.trim()) return;
-        setIsGenerating(true);
-        setError("");
-        
-        if (playing) {
-            if (audioRef.current) audioRef.current.pause();
-            if (window.speechSynthesis) window.speechSynthesis.cancel();
-            setPlaying(false);
-            playingRef.current = false;
-        }
+        const plainTextToSpeak = extractPlainText(text);
+        const chunks = splitTextIntoChunks(plainTextToSpeak, 180);
+        if (!plainTextToSpeak || chunks.length === 0) return;
 
-        const plainTextToSpeak = stripHtml(text);
+        const controller = getTtsController();
+        controller.stop();
+        controller.setAudioElement(null);
+        setFeedback({ message: '', type: 'status' });
 
         if (engine === 'neural') {
             if (plainTextToSpeak.length > 15000) {
-                setError("Para la voz neuronal, el texto no debe superar los 15.000 caracteres debido a limitaciones de carga del servidor. Reduce el texto o utiliza la Voz Local del Navegador.");
-                setIsGenerating(false);
+                setFeedback({
+                    message: "Para la voz neuronal, el texto no debe superar los 15.000 caracteres debido a limitaciones de carga del servidor. Reduce el texto o utiliza la Voz Local del Navegador.",
+                    type: 'error'
+                });
                 return;
             }
             try {
-                const response = await fetch('/api/tts', {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                    },
-                    body: JSON.stringify({ text: plainTextToSpeak, speed }),
-                });
+                const url = await controller.generateMp3(plainTextToSpeak, speed);
+                if (!isMountedRef.current) return;
 
-                if (!response.ok) {
-                    const errData = await response.json().catch(() => ({}));
-                    throw new Error(errData.error || `Error del servidor ${response.status}`);
-                }
-
-                const blob = await response.blob();
-                if (mp3Url) {
-                    try { URL.revokeObjectURL(mp3Url); } catch { /* ignorar */ }
-                }
-                const url = URL.createObjectURL(blob);
+                setAudioCurrentTime(0);
+                setAudioDuration(0);
                 setMp3Url(url);
-                setPlaying(true);
-                playingRef.current = true;
+                setPlaybackState('playing');
                 
                 setTimeout(() => {
-                    if (audioRef.current) {
-                        audioRef.current.playbackRate = parseFloat(speed);
-                        audioRef.current.play().catch(e => console.error("Playback error:", e));
-                    }
-                }, 100);
+                    if (!isMountedRef.current || !audioRef.current) return;
+                    controller.setAudioElement(audioRef.current);
+                    audioRef.current.playbackRate = parseFloat(speed) || 1.0;
+                    audioRef.current.play().catch((err) => {
+                        console.error("Playback error:", err);
+                        if (isMountedRef.current) {
+                            setPlaybackState('idle');
+                        }
+                    });
+                }, 50);
             } catch (e) {
                 console.warn("Error con TTS de Vercel. Redireccionando a síntesis local:", e);
-                setError("El servidor de Vercel no está respondiendo (o estás en entorno de desarrollo local). Usando el motor de voz de tu dispositivo. La descarga de MP3 estará disponible tras publicar en Vercel.");
-                setMp3Url("");
-                setPlaying(true);
-                playingRef.current = true;
-                speakTextNative(plainTextToSpeak, speed);
-            } finally {
-                setIsGenerating(false);
+                if (!isMountedRef.current) return;
+
+                const serverErrorMsg = e instanceof Error && e.message
+                    ? e.message
+                    : "El servidor de voz no está respondiendo";
+
+                setFeedback({
+                    message: `No se pudo generar el audio neuronal (${serverErrorMsg}). Se activó la voz local de tu dispositivo como respaldo; la descarga de MP3 no está disponible en este modo.`,
+                    type: 'error'
+                });
+                await speakWithLocalVoice(
+                    plainTextToSpeak,
+                    `No se pudo generar el audio neuronal (${serverErrorMsg}) ni iniciar la voz local`
+                );
             }
         } else {
-            setMp3Url("");
-            setPlaying(true);
-            playingRef.current = true;
-            speakTextNative(plainTextToSpeak, speed);
-            setIsGenerating(false);
+            await speakWithLocalVoice(plainTextToSpeak);
         }
     };
 
     const togglePlayback = () => {
+        const controller = getTtsController();
+
         if (mp3Url && audioRef.current) {
             const audio = audioRef.current;
-            if (playing) {
+            controller.setAudioElement(audio);
+            if (playbackState === 'playing') {
                 audio.pause();
-                setPlaying(false);
-                playingRef.current = false;
+                setPlaybackState('paused');
             } else {
-                audio.playbackRate = parseFloat(speed);
-                audio.play().catch(e => console.error(e));
-                setPlaying(true);
-                playingRef.current = true;
+                audio.playbackRate = parseFloat(speed) || 1.0;
+                audio.play().catch((err) => console.error(err));
+                setPlaybackState('playing');
             }
-        } else if (window.speechSynthesis) {
-            if (playing) {
-                window.speechSynthesis.cancel();
-                setPlaying(false);
-                playingRef.current = false;
+            return;
+        }
+
+        if (typeof window !== 'undefined' && window.speechSynthesis) {
+            if (playbackState === 'playing') {
+                controller.pause();
+            } else if (playbackState === 'paused') {
+                controller.resume();
             } else {
-                setPlaying(true);
-                playingRef.current = true;
-                speakTextNative(plainText, speed);
+                const plainToSpeak = extractPlainText(text);
+                if (!plainToSpeak) return;
+                controller.setAudioElement(null);
+                controller.setVoice(activeVoice);
+                controller.speak(plainToSpeak, parseFloat(speed) || 1.0).catch((err) => {
+                    if (!isMountedRef.current) return;
+                    setPlaybackState('idle');
+                    setFeedback({
+                        message: err instanceof Error ? err.message : String(err),
+                        type: 'error'
+                    });
+                });
             }
         }
     };
+
     useEffect(() => {
         togglePlaybackRef.current = togglePlayback;
     });
 
     const stopPlayback = () => {
+        const controller = getTtsController();
+        controller.stop();
         if (audioRef.current) {
             audioRef.current.pause();
             audioRef.current.currentTime = 0;
         }
-        if (window.speechSynthesis) {
-            window.speechSynthesis.cancel();
-        }
-        setPlaying(false);
-        playingRef.current = false;
+        setPlaybackState('idle');
         setLocalChunkIndex(0);
         setAudioCurrentTime(0);
     };
@@ -527,16 +627,25 @@ const PreparacionTeorica = () => {
         setText("Manual de Oficial de Justicia - Parte General. Acdo. 08/22 punto 31º - Anexo II. Régimen de Gestión Electrónica Capitulo 5, Articulos 27, 28 y 29. El presente acuerdo regula el envío de notificaciones y la firma digital obligatoria de todas las partes firmantes en los expedientes digitales de la provincia. La implementación de la plataforma Bus Federal de Justicia permitirá la comunicación y el intercambio ágil y seguro de documental, de forma electrónica, entre todos los organismos integrados a dicha plataforma, sin necesidad de establecer canales individuales, evitando así múltiples desarrollos redundantes, brindando seguridad transaccional.");
     };
 
-    // Renderizado de página PDF
+    // Renderizado de página PDF con cancelación de tarea previa
     useEffect(() => {
         if (!pdfDoc || !canvasRef.current) return;
         let active = true;
-        
+
         const render = async () => {
+            if (renderTaskRef.current) {
+                try {
+                    renderTaskRef.current.cancel();
+                } catch {
+                    // Ignorar errores al cancelar tarea previa
+                }
+                renderTaskRef.current = null;
+            }
+
             try {
-                const pageNum = Math.min(Math.max(1, pdfFromPage), pdfTotalPages);
+                const pageNum = Math.min(Math.max(1, pdfFromPage), pdfTotalPages || 1);
                 const page = await pdfDoc.getPage(pageNum);
-                if (!active) return;
+                if (!active || !canvasRef.current) return;
                 
                 const canvas = canvasRef.current;
                 const context = canvas.getContext('2d');
@@ -545,18 +654,34 @@ const PreparacionTeorica = () => {
                 canvas.width = viewport.width;
                 canvas.height = viewport.height;
                 
-                await page.render({
+                const renderTask = page.render({
                     canvasContext: context,
                     viewport: viewport
-                }).promise;
+                });
+                renderTaskRef.current = renderTask;
+
+                await renderTask.promise;
+                if (renderTaskRef.current === renderTask) {
+                    renderTaskRef.current = null;
+                }
             } catch (e) {
-                console.error("Error rendering PDF page preview:", e);
+                if (e?.name !== 'RenderingCancelledException') {
+                    console.error("Error rendering PDF page preview:", e);
+                }
             }
         };
         
         render();
         return () => {
             active = false;
+            if (renderTaskRef.current) {
+                try {
+                    renderTaskRef.current.cancel();
+                } catch {
+                    // Ignorar errores al cancelar renderizado al desmontar
+                }
+                renderTaskRef.current = null;
+            }
         };
     }, [pdfDoc, pdfFromPage, pdfTotalPages]);
 
@@ -591,34 +716,118 @@ const PreparacionTeorica = () => {
     const displayProgressValue = mp3Url ? audioCurrentTime : localChunkIndex;
     const displayProgressMax = mp3Url ? audioDuration : localTotalChunks;
 
+    const seekAudioTo = (newTime) => {
+        if (!mp3Url || !audioRef.current) return;
+        const max = displayProgressMax || 0;
+        const clamped = max > 0 ? Math.max(0, Math.min(max, newTime)) : Math.max(0, newTime);
+        setAudioCurrentTime(clamped);
+        audioRef.current.currentTime = clamped;
+    };
+
     const handleProgressBarClick = (e) => {
         if (!mp3Url) return;
         const rect = e.currentTarget.getBoundingClientRect();
         const clickX = e.clientX - rect.left;
-        const width = rect.width;
+        const width = rect.width || 1;
         const max = displayProgressMax || 100;
-        const newTime = Math.max(0, Math.min(max, (clickX / width) * max));
-        setAudioCurrentTime(newTime);
-        if (audioRef.current) {
-            audioRef.current.currentTime = newTime;
+        seekAudioTo((clickX / width) * max);
+    };
+
+    const handleProgressBarKeyDown = (e) => {
+        if (!mp3Url || !audioRef.current) return;
+        const max = displayProgressMax || 0;
+        if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            e.stopPropagation();
+            seekAudioTo(audioRef.current.currentTime - 5);
+        } else if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            e.stopPropagation();
+            seekAudioTo(audioRef.current.currentTime + 5);
+        } else if (e.key === 'Home') {
+            e.preventDefault();
+            e.stopPropagation();
+            seekAudioTo(0);
+        } else if (e.key === 'End' && max > 0) {
+            e.preventDefault();
+            e.stopPropagation();
+            seekAudioTo(max);
         }
     };
 
     const execFormat = (command, value = null) => {
         document.execCommand(command, false, value);
         if (editorRef.current) {
-            setText(editorRef.current.innerHTML);
+            setText(sanitizeRichHtml(editorRef.current.innerHTML));
         }
     };
 
     const handleEditorInput = (e) => {
-        setText(e.target.innerHTML);
+        setText(sanitizeRichHtml(e.currentTarget.innerHTML));
+    };
+
+    const insertSafeHtmlAtCursor = (safeHtml) => {
+        const selection = window.getSelection?.();
+        if (selection && selection.rangeCount > 0) {
+            const range = selection.getRangeAt(0);
+            range.deleteContents();
+            const fragment = range.createContextualFragment(safeHtml);
+            const lastNode = fragment.lastChild;
+            range.insertNode(fragment);
+            if (lastNode) {
+                range.setStartAfter(lastNode);
+                range.collapse(true);
+                selection.removeAllRanges();
+                selection.addRange(range);
+            }
+        }
+    };
+
+    const handleEditorPaste = (e) => {
+        e.preventDefault();
+        const clipboardData = e.clipboardData || window.clipboardData;
+        if (!clipboardData || !editorRef.current) return;
+
+        const pastedHtml = clipboardData.getData('text/html');
+        const pastedText = clipboardData.getData('text/plain');
+
+        if (pastedHtml) {
+            const cleanHtml = sanitizeRichHtml(pastedHtml);
+            if (cleanHtml) {
+                const inserted = typeof document.execCommand === 'function'
+                    ? document.execCommand('insertHTML', false, cleanHtml)
+                    : false;
+                if (!inserted) {
+                    insertSafeHtmlAtCursor(cleanHtml);
+                }
+            }
+        } else if (pastedText) {
+            const inserted = typeof document.execCommand === 'function'
+                ? document.execCommand('insertText', false, pastedText)
+                : false;
+            if (!inserted) {
+                const selection = window.getSelection?.();
+                if (selection && selection.rangeCount > 0) {
+                    const range = selection.getRangeAt(0);
+                    range.deleteContents();
+                    const textNode = document.createTextNode(pastedText);
+                    range.insertNode(textNode);
+                    range.setStartAfter(textNode);
+                    range.collapse(true);
+                    selection.removeAllRanges();
+                    selection.addRange(range);
+                }
+            }
+        }
+
+        setText(sanitizeRichHtml(editorRef.current.innerHTML));
     };
 
     const handleSaveText = () => {
-        const plain = stripHtml(text).trim();
+        const cleanContent = sanitizeRichHtml(text);
+        const plain = extractPlainText(cleanContent).trim();
         if (!plain) {
-            setError("No hay contenido para guardar.");
+            setFeedback({ message: "No hay contenido para guardar.", type: 'error' });
             return;
         }
 
@@ -646,25 +855,33 @@ const PreparacionTeorica = () => {
                 const updatedList = storageService.saveTheoryNote({
                     id: activeTextId,
                     title: title || 'Sin Título',
-                    content: text,
+                    content: cleanContent,
                     timestamp
                 });
                 setSavedTexts(updatedList);
-                setError(`Texto "${title || 'Sin Título'}" actualizado en el historial.`);
+                setFeedback({
+                    message: `Texto "${title || 'Sin Título'}" actualizado en el historial.`,
+                    type: 'status'
+                });
                 return;
             }
         }
 
-        const newId = Date.now().toString();
+        const newId = typeof storageService.generateTheoryNoteId === 'function'
+            ? storageService.generateTheoryNoteId(savedTexts)
+            : String(Math.max(Date.now(), ...savedTexts.map((n) => Number(n?.id) || 0)) + 1);
         const updatedList = storageService.saveTheoryNote({
             id: newId,
             title: title || "Texto sin título",
-            content: text,
+            content: cleanContent,
             timestamp
         });
         setSavedTexts(updatedList);
         setActiveTextId(newId);
-        setError(`Texto "${title || "Texto sin título"}" guardado en el historial.`);
+        setFeedback({
+            message: `Texto "${title || "Texto sin título"}" guardado en el historial.`,
+            type: 'status'
+        });
     };
 
     return (
@@ -677,6 +894,11 @@ const PreparacionTeorica = () => {
                 }
                 .equalizer-bar {
                     animation: equalize 0.8s ease-in-out infinite;
+                }
+                @media (prefers-reduced-motion: reduce) {
+                    .equalizer-bar {
+                        animation: none;
+                    }
                 }
                 [contenteditable]:empty:before {
                     content: attr(placeholder);
@@ -862,8 +1084,10 @@ const PreparacionTeorica = () => {
                                 <div className="pt-4 border-t border-slate-200 flex justify-between items-center text-xs text-slate-500">
                                     <span>Páginas a extraer: {pdfFromPage} a {pdfToPage}</span>
                                     <button 
+                                        type="button"
                                         onClick={handleExtractPdfText}
                                         disabled={isExtracting}
+                                        aria-label="Aplicar márgenes y extraer texto del PDF"
                                         className="bg-blue-600 hover:bg-blue-700 text-white font-bold px-6 py-2.5 rounded-lg transition shadow disabled:bg-slate-300 disabled:cursor-not-allowed"
                                     >
                                         {isExtracting ? "Procesando..." : "Aplicar y Extraer Texto"}
@@ -889,10 +1113,12 @@ const PreparacionTeorica = () => {
 
                     <div>
                         <div className="flex justify-between items-center mb-2">
-                            <label className="text-sm font-semibold text-gray-700">Texto Teórico a Procesar:</label>
+                            <label id="teoria-editor-label" htmlFor="teoria-editor" className="text-sm font-semibold text-gray-700">Texto Teórico a Procesar:</label>
                             <div className="flex items-center space-x-4">
                                 <button 
+                                    type="button"
                                     onClick={loadSampleText}
+                                    aria-label="Cargar ejemplo del manual"
                                     className="text-xs text-blue-600 hover:underline font-semibold"
                                 >
                                     Cargar Ejemplo del Manual
@@ -904,30 +1130,38 @@ const PreparacionTeorica = () => {
                         <div className="flex flex-wrap items-center justify-between gap-2 p-2 bg-slate-100 border border-slate-300 border-b-0 rounded-t-lg shadow-sm">
                             <div className="flex flex-wrap items-center gap-1.5">
                                 <button 
+                                    type="button"
                                     onClick={() => execFormat('bold')} 
                                     className="p-1.5 bg-white border border-slate-200 rounded text-slate-700 hover:bg-slate-50 hover:text-slate-900 shadow-sm flex items-center justify-center transition-colors min-w-[32px] h-8" 
                                     title="Negrita"
+                                    aria-label="Negrita"
                                 >
                                     <Bold size={16} />
                                 </button>
                                 <button 
+                                    type="button"
                                     onClick={() => execFormat('italic')} 
                                     className="p-1.5 bg-white border border-slate-200 rounded text-slate-700 hover:bg-slate-50 hover:text-slate-900 shadow-sm flex items-center justify-center transition-colors min-w-[32px] h-8" 
                                     title="Cursiva"
+                                    aria-label="Cursiva"
                                 >
                                     <Italic size={16} />
                                 </button>
                                 <button 
+                                    type="button"
                                     onClick={() => execFormat('underline')} 
                                     className="p-1.5 bg-white border border-slate-200 rounded text-slate-700 hover:bg-slate-50 hover:text-slate-900 shadow-sm flex items-center justify-center transition-colors min-w-[32px] h-8" 
                                     title="Subrayado"
+                                    aria-label="Subrayado"
                                 >
                                     <Underline size={16} />
                                 </button>
                                 <button 
+                                    type="button"
                                     onClick={() => execFormat('backColor', '#fef08a')} 
                                     className="p-1.5 bg-white border border-slate-200 rounded text-slate-700 hover:bg-slate-50 hover:text-slate-900 shadow-sm flex items-center justify-center transition-colors min-w-[32px] h-8" 
                                     title="Resaltar Amarillo"
+                                    aria-label="Resaltar en amarillo"
                                 >
                                     <Highlighter size={16} className="text-yellow-600" />
                                 </button>
@@ -935,52 +1169,66 @@ const PreparacionTeorica = () => {
                                 <div className="w-px h-6 bg-slate-300 mx-1.5"></div>
 
                                 <button 
+                                    type="button"
                                     onClick={() => execFormat('justifyLeft')} 
                                     className="p-1.5 bg-white border border-slate-200 rounded text-slate-700 hover:bg-slate-50 hover:text-slate-900 shadow-sm flex items-center justify-center transition-colors min-w-[32px] h-8" 
                                     title="Alinear Izquierda"
+                                    aria-label="Alinear a la izquierda"
                                 >
                                     <AlignLeft size={16} />
                                 </button>
                                 <button 
+                                    type="button"
                                     onClick={() => execFormat('justifyCenter')} 
                                     className="p-1.5 bg-white border border-slate-200 rounded text-slate-700 hover:bg-slate-50 hover:text-slate-900 shadow-sm flex items-center justify-center transition-colors min-w-[32px] h-8" 
                                     title="Centrar"
+                                    aria-label="Centrar texto"
                                 >
                                     <AlignCenter size={16} />
                                 </button>
                                 <button 
+                                    type="button"
                                     onClick={() => execFormat('justifyRight')} 
                                     className="p-1.5 bg-white border border-slate-200 rounded text-slate-700 hover:bg-slate-50 hover:text-slate-900 shadow-sm flex items-center justify-center transition-colors min-w-[32px] h-8" 
                                     title="Alinear Derecha"
+                                    aria-label="Alinear a la derecha"
                                 >
                                     <AlignRight size={16} />
                                 </button>
                                 <button 
+                                    type="button"
                                     onClick={() => execFormat('justifyFull')} 
                                     className="p-1.5 bg-white border border-slate-200 rounded text-slate-700 hover:bg-slate-50 hover:text-slate-900 shadow-sm flex items-center justify-center transition-colors min-w-[32px] h-8" 
                                     title="Justificar"
+                                    aria-label="Justificar texto"
                                 >
                                     <AlignJustify size={16} />
                                 </button>
                                 <div className="w-px h-6 bg-slate-200 mx-1"></div>
                                 <button 
+                                    type="button"
                                     onClick={() => setEditorFontSize(prev => prev === 'text-lg' ? 'text-base' : prev === 'text-base' ? 'text-sm' : 'text-xs')} 
                                     className="p-1.5 bg-white border border-slate-200 rounded text-slate-700 hover:bg-slate-50 font-bold text-xs shadow-sm flex items-center justify-center transition-colors min-w-[32px] h-8" 
                                     title="Reducir tamaño de letra"
+                                    aria-label="Reducir tamaño de letra"
                                 >
                                     A-
                                 </button>
                                 <button 
+                                    type="button"
                                     onClick={() => setEditorFontSize(prev => prev === 'text-xs' ? 'text-sm' : prev === 'text-sm' ? 'text-base' : 'text-lg')} 
                                     className="p-1.5 bg-white border border-slate-200 rounded text-slate-700 hover:bg-slate-50 font-bold text-xs shadow-sm flex items-center justify-center transition-colors min-w-[32px] h-8" 
                                     title="Agrandar tamaño de letra"
+                                    aria-label="Agrandar tamaño de letra"
                                 >
                                     A+
                                 </button>
                             </div>
                             
                             <button 
+                                type="button"
                                 onClick={handleSaveText}
+                                aria-label="Guardar apuntes en el historial"
                                 className="bg-[#002B5C] hover:bg-blue-900 text-white font-bold py-1.5 px-3.5 rounded text-xs flex items-center transition shadow-sm h-8 cursor-pointer"
                             >
                                 <Save size={14} className="mr-1.5" /> Guardar en Historial
@@ -989,9 +1237,14 @@ const PreparacionTeorica = () => {
 
                         {/* Editor de Texto Enriquecido */}
                         <div 
+                            id="teoria-editor"
                             ref={editorRef}
+                            role="textbox"
+                            aria-multiline="true"
+                            aria-labelledby="teoria-editor-label"
                             contentEditable={true}
                             onInput={handleEditorInput}
+                            onPaste={handleEditorPaste}
                             className={`w-full h-64 p-4 border border-gray-300 rounded-b-lg focus:outline-none focus:ring-2 focus:ring-[#002B5C] focus:border-transparent font-sans text-gray-800 leading-relaxed ${editorFontSize} overflow-y-auto bg-white shadow-inner`}
                             placeholder="El texto extraído aparecerá aquí. También puedes pegar tu propio texto directamente y darle formato..."
                             style={{ minHeight: '16rem' }}
@@ -1033,13 +1286,15 @@ const PreparacionTeorica = () => {
 
                         <div className="flex flex-col justify-end">
                             <button 
+                                type="button"
                                 onClick={handleGenerate}
                                 disabled={isGenerating || isExtracting || !text.trim()}
+                                aria-label="Generar audio para estudio"
                                 className="w-full bg-[#002B5C] hover:bg-blue-900 text-white font-bold py-3.5 px-6 rounded-lg text-sm flex justify-center items-center transition-colors shadow disabled:bg-gray-300 disabled:cursor-not-allowed"
                             >
                                 {isGenerating ? (
                                     <>
-                                        <svg className="animate-spin -ml-1 mr-3 h-5 w-5 text-white" fill="none" viewBox="0 0 24 24">
+                                        <svg className="motion-safe:animate-spin -ml-1 mr-3 h-5 w-5 text-white" fill="none" viewBox="0 0 24 24">
                                             <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                                             <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
                                         </svg>
@@ -1054,16 +1309,24 @@ const PreparacionTeorica = () => {
                         </div>
                     </div>
 
-                    {error && (
-                        <div className="p-4 bg-amber-50 border border-amber-200 rounded text-amber-800 text-xs leading-relaxed shadow-sm">
-                            {error}
+                    {feedback.message && (
+                        <div
+                            role={feedback.type === 'error' ? 'alert' : 'status'}
+                            aria-live="polite"
+                            className={`p-4 border rounded text-xs leading-relaxed shadow-sm ${
+                                feedback.type === 'error'
+                                    ? 'bg-amber-50 border-amber-200 text-amber-800'
+                                    : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            }`}
+                        >
+                            {feedback.message}
                         </div>
                     )}
                 </div>
             </div>
 
             {/* Custom Audio Player Card */}
-            {(mp3Url || playing) && (
+            {(mp3Url || playing || playbackState === 'paused') && (
                 <div className="bg-gradient-to-r from-[#001f40] to-[#002B5C] p-6 rounded-2xl shadow-lg border border-[#002B5C] text-white flex flex-col space-y-4">
                     <div className="flex flex-col md:flex-row items-center justify-between space-y-4 md:space-y-0">
                         <div className="flex items-center space-x-6">
@@ -1096,13 +1359,17 @@ const PreparacionTeorica = () => {
 
                         <div className="flex items-center space-x-4">
                             <button 
+                                type="button"
                                 onClick={togglePlayback}
+                                aria-label={playing ? "Pausar reproducción de audio" : "Reproducir audio"}
                                 className="bg-yellow-400 hover:bg-yellow-500 text-gray-900 font-bold px-6 py-2.5 rounded-full text-sm flex items-center transition-colors shadow"
                             >
                                 {playing ? "PAUSAR" : "REPRODUCIR"}
                             </button>
                             <button 
+                                type="button"
                                 onClick={stopPlayback}
+                                aria-label="Detener reproducción de audio"
                                 className="bg-white/10 hover:bg-white/20 border border-white/20 text-white font-semibold px-5 py-2.5 rounded-full text-sm transition-colors"
                             >
                                 DETENER
@@ -1124,8 +1391,17 @@ const PreparacionTeorica = () => {
                         <span className="text-xs font-mono select-none tabular-nums">{formatAudioTime(displayCurrentTime)}</span>
                         
                         <div 
+                            role="slider"
+                            tabIndex={0}
+                            aria-label="Progreso de reproducción de audio"
+                            aria-valuemin={0}
+                            aria-valuemax={Math.max(1, Math.round(displayProgressMax || 100))}
+                            aria-valuenow={Math.round(displayProgressValue || 0)}
+                            aria-valuetext={`${formatAudioTime(displayCurrentTime)} de ${formatAudioTime(displayDuration)}`}
+                            aria-disabled={!mp3Url}
                             onClick={handleProgressBarClick} 
-                            className={`group relative flex-1 h-2 bg-white/20 rounded-full cursor-pointer flex items-center ${!mp3Url ? 'opacity-55 cursor-not-allowed pointer-events-none' : ''}`}
+                            onKeyDown={handleProgressBarKeyDown}
+                            className={`group relative flex-1 h-2 bg-white/20 rounded-full flex items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-400 ${mp3Url ? 'cursor-pointer' : 'opacity-55 cursor-not-allowed'}`}
                         >
                             <div 
                                 className="absolute top-0 left-0 h-full bg-yellow-400 rounded-full" 
@@ -1146,9 +1422,9 @@ const PreparacionTeorica = () => {
                 <audio 
                     ref={audioRef} 
                     src={mp3Url} 
-                    onEnded={() => setPlaying(false)} 
-                    onTimeUpdate={(e) => setAudioCurrentTime(e.target.currentTime)}
-                    onLoadedMetadata={(e) => setAudioDuration(e.target.duration)}
+                    onEnded={() => setPlaybackState('idle')} 
+                    onTimeUpdate={(e) => setAudioCurrentTime(e.currentTarget.currentTime)}
+                    onLoadedMetadata={(e) => setAudioDuration(e.currentTarget.duration)}
                     style={{ display: 'none' }}
                 />
             )}
@@ -1161,6 +1437,8 @@ const PreparacionTeorica = () => {
                     </h3>
                     {savedTexts.length > 0 && (
                         <button 
+                            type="button"
+                            aria-label="Borrar todo el historial de textos teóricos"
                             onClick={() => {
                                 if (window.confirm("¿Seguro que deseas borrar todo el historial de apuntes teóricos?")) {
                                     storageService.clearTheoryHistory();
@@ -1179,7 +1457,7 @@ const PreparacionTeorica = () => {
                     <p className="text-center text-xs text-slate-400 py-6">No tienes apuntes teóricos guardados en el historial.</p>
                 ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        {savedTexts.map((item) => (
+                        {savedTexts.map((item, idx) => (
                             <div 
                                 key={item.id}
                                 className={`p-4 rounded-xl border bg-white shadow-sm flex flex-col justify-between transition hover:border-blue-300 ${activeTextId === item.id ? 'border-blue-500 ring-2 ring-blue-50' : 'border-slate-200'}`}
@@ -1192,15 +1470,21 @@ const PreparacionTeorica = () => {
                                         <span className="text-[9px] text-slate-400 font-mono whitespace-nowrap">{item.timestamp}</span>
                                     </div>
                                     <p className="text-[10px] text-slate-400 line-clamp-2 mt-1.5 leading-relaxed">
-                                        {stripHtml(item.content)}
+                                        {savedTextPreviews[idx]}
                                     </p>
                                 </div>
                                 <div className="flex justify-end space-x-3 pt-2 border-t border-slate-100 text-[10px] font-bold">
                                     <button 
+                                        type="button"
+                                        aria-label={`Cargar "${item.title}" del historial`}
                                         onClick={() => {
-                                            setText(item.content);
+                                            const cleanContent = sanitizeRichHtml(item.content || '');
+                                            setText(cleanContent);
                                             setActiveTextId(item.id);
-                                            setError(`Cargado del historial: "${item.title}"`);
+                                            setFeedback({
+                                                message: `Cargado del historial: "${item.title}"`,
+                                                type: 'status'
+                                            });
                                         }}
                                         className="text-blue-600 hover:text-blue-800 transition"
                                     >
@@ -1208,6 +1492,8 @@ const PreparacionTeorica = () => {
                                     </button>
                                     <span className="text-slate-200 select-none">|</span>
                                     <button 
+                                        type="button"
+                                        aria-label={`Eliminar "${item.title}" del historial`}
                                         onClick={() => {
                                             if (window.confirm(`¿Seguro que deseas eliminar "${item.title}" del historial?`)) {
                                                 storageService.deleteTheoryNote(item.id);

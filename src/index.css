@@ -124,6 +124,11 @@
 .premium-redesign input[type="text"]:focus {
   border-color: #0284c7 !important;
   box-shadow: 0 0 10px rgba(2, 132, 199, 0.3) !important;
+}
+
+.premium-redesign select:focus:not(:focus-visible),
+.premium-redesign input[type="number"]:focus:not(:focus-visible),
+.premium-redesign input[type="text"]:focus:not(:focus-visible) {
   outline: none !important;
 }
 
@@ -176,6 +181,9 @@
 .premium-redesign textarea:focus {
   border-color: #3b82f6 !important;
   box-shadow: 0 0 15px rgba(59, 130, 246, 0.25), inset 0 2px 6px rgba(0,0,0,0.4) !important;
+}
+
+.premium-redesign textarea:focus:not(:focus-visible) {
   outline: none !important;
 }
 
@@ -351,6 +359,67 @@
 
 .key-pressed {
   animation: keyRipple 0.15s ease-out;
+}
+
+/* Accesibilidad: anillos de foco visibles solo en navegación por teclado */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[role="button"]:focus-visible,
+[role="switch"]:focus-visible,
+[tabindex]:not([data-typing-container="true"]):focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
+}
+
+[data-typing-container="true"]:focus,
+[data-typing-container="true"]:focus-visible {
+  outline: none;
+}
+
+svg [role="button"]:focus:not(:focus-visible) {
+  outline: none;
+}
+
+svg [role="button"]:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-pulse,
+  .premium-redesign .animate-pulse,
+  .premium-redesign .motion-safe\:animate-pulse,
+  .key-pressed {
+    animation: none !important;
+  }
+
+  .premium-redesign .bg-white,
+  .premium-redesign .bg-white:hover,
+  .premium-redesign nav button,
+  .premium-redesign select,
+  .premium-redesign input[type="number"],
+  .premium-redesign input[type="text"],
+  .premium-redesign textarea {
+    transition: none !important;
+    transform: none !important;
+  }
+
+  @keyframes pulseNeon {
+    0%, 100% {
+      opacity: 1;
+      box-shadow: 0 0 10px rgba(59, 130, 246, 0.4);
+    }
+  }
+
+  @keyframes keyRipple {
+    0%, 100% {
+      transform: none;
+      filter: none;
+    }
+  }
 }
 
 /* Estilos de Impresión para Acta de Examen Oficial */

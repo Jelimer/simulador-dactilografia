@@ -80,19 +80,22 @@ export function isLocalStorageAvailable() {
   }
 }
 
-/**
- * Poda inteligente de datos no esenciales cuando se alcanza la cuota de 5MB:
- * - Reduce arrays detallados palabra por palabra (evaluatedOrig, evaluatedTyped) en intentos antiguos del simulador.
- * - Limita apuntes teóricos extensos antiguos.
- * - Conserva el 100% de métricas clave y estadísticas históricas.
- * @returns {boolean} true si se logró liberar espacio
- */
-export function pruneStorageToFreeSpace() {
-  console.warn('[storageService] Cuota de almacenamiento excedida. Ejecutando poda inteligente...');
+const PRUNE_STAGES = ['SIM_HISTORY', 'THEORY_HISTORY', 'TRAINING_HISTORY'];
 
-  // 1. Podar evaluaciones detalladas palabra por palabra de simulaciones anteriores (conservando estadísticas resumen)
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
+function normalizePruneStage(stage) {
+  if (stage === 'SIM_HISTORY' || stage === STORAGE_KEYS.SIM_HISTORY) return 'SIM_HISTORY';
+  if (stage === 'THEORY_HISTORY' || stage === STORAGE_KEYS.THEORY_HISTORY) return 'THEORY_HISTORY';
+  if (stage === 'TRAINING_HISTORY' || stage === STORAGE_KEYS.TRAINING_HISTORY) return 'TRAINING_HISTORY';
+  return null;
+}
+
+function pruneStorageStage(stageKey) {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return false;
+  }
+
+  if (stageKey === 'SIM_HISTORY') {
+    try {
       const rawSim = window.localStorage.getItem(STORAGE_KEYS.SIM_HISTORY);
       if (rawSim) {
         const attempts = JSON.parse(rawSim);
@@ -112,54 +115,109 @@ export function pruneStorageToFreeSpace() {
           });
 
           if (freedAny) {
-            window.localStorage.setItem(STORAGE_KEYS.SIM_HISTORY, JSON.stringify(compacted));
-            memoryStore.set(STORAGE_KEYS.SIM_HISTORY, JSON.stringify(compacted));
+            const serialized = JSON.stringify(compacted);
+            window.localStorage.setItem(STORAGE_KEYS.SIM_HISTORY, serialized);
+            memoryStore.set(STORAGE_KEYS.SIM_HISTORY, serialized);
             return true;
           }
         }
       }
+    } catch (e) {
+      console.warn('[storageService] No se pudo podar historial del simulador:', e);
     }
-  } catch (e) {
-    console.warn('[storageService] No se pudo podar historial del simulador:', e);
+    return false;
   }
 
-  // 2. Podar notas teóricas muy antiguas si exceden 10 entradas
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
+  if (stageKey === 'THEORY_HISTORY') {
+    try {
       const rawTheory = window.localStorage.getItem(STORAGE_KEYS.THEORY_HISTORY);
       if (rawTheory) {
         const notes = JSON.parse(rawTheory);
         if (Array.isArray(notes) && notes.length > 10) {
           const pruned = notes.slice(0, 10);
-          window.localStorage.setItem(STORAGE_KEYS.THEORY_HISTORY, JSON.stringify(pruned));
-          memoryStore.set(STORAGE_KEYS.THEORY_HISTORY, JSON.stringify(pruned));
+          const serialized = JSON.stringify(pruned);
+          window.localStorage.setItem(STORAGE_KEYS.THEORY_HISTORY, serialized);
+          memoryStore.set(STORAGE_KEYS.THEORY_HISTORY, serialized);
           return true;
         }
       }
+    } catch (e) {
+      console.warn('[storageService] No se pudo podar historial teórico:', e);
     }
-  } catch (e) {
-    console.warn('[storageService] No se pudo podar historial teórico:', e);
+    return false;
   }
 
-  // 3. Podar lecciones de entrenamiento antiguas si superan 40 registros
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
+  if (stageKey === 'TRAINING_HISTORY') {
+    try {
       const rawTraining = window.localStorage.getItem(STORAGE_KEYS.TRAINING_HISTORY);
       if (rawTraining) {
         const items = JSON.parse(rawTraining);
         if (Array.isArray(items) && items.length > 40) {
           const pruned = items.slice(-40);
-          window.localStorage.setItem(STORAGE_KEYS.TRAINING_HISTORY, JSON.stringify(pruned));
-          memoryStore.set(STORAGE_KEYS.TRAINING_HISTORY, JSON.stringify(pruned));
+          const serialized = JSON.stringify(pruned);
+          window.localStorage.setItem(STORAGE_KEYS.TRAINING_HISTORY, serialized);
+          memoryStore.set(STORAGE_KEYS.TRAINING_HISTORY, serialized);
           return true;
         }
       }
+    } catch (e) {
+      console.warn('[storageService] No se pudo podar historial de entrenamiento:', e);
     }
-  } catch (e) {
-    console.warn('[storageService] No se pudo podar historial de entrenamiento:', e);
+    return false;
   }
 
   return false;
+}
+
+/**
+ * Poda inteligente de datos no esenciales cuando se alcanza la cuota de 5MB:
+ * - Reduce arrays detallados palabra por palabra (evaluatedOrig, evaluatedTyped) en intentos antiguos del simulador.
+ * - Limita apuntes teóricos extensos antiguos.
+ * - Conserva el 100% de métricas clave y estadísticas históricas.
+ * Puede ejecutarse por etapa específica ('SIM_HISTORY' | 'THEORY_HISTORY' | 'TRAINING_HISTORY')
+ * o sin argumentos para mantener compatibilidad hacia atrás.
+ * @param {string} [stage]
+ * @returns {boolean} true si se logró liberar espacio
+ */
+export function pruneStorageToFreeSpace(stage) {
+  if (stage !== undefined && stage !== null) {
+    const normalized = normalizePruneStage(stage);
+    if (!normalized) return false;
+    return pruneStorageStage(normalized);
+  }
+
+  console.warn('[storageService] Cuota de almacenamiento excedida. Ejecutando poda inteligente...');
+
+  for (const stageKey of PRUNE_STAGES) {
+    if (pruneStorageStage(stageKey)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function buildCompactedPayload(key, value, serialized) {
+  if (key === STORAGE_KEYS.SIM_HISTORY && Array.isArray(value)) {
+    const compacted = value.map((att, idx) => {
+      if (idx >= 5 && ((att.evaluatedOrig && att.evaluatedOrig.length > 0) || (att.evaluatedTyped && att.evaluatedTyped.length > 0))) {
+        return {
+          ...att,
+          evaluatedOrig: [],
+          evaluatedTyped: []
+        };
+      }
+      return att;
+    });
+    return JSON.stringify(compacted);
+  }
+  if (key === STORAGE_KEYS.THEORY_HISTORY && Array.isArray(value) && value.length > 10) {
+    return JSON.stringify(value.slice(0, 10));
+  }
+  if (key === STORAGE_KEYS.TRAINING_HISTORY && Array.isArray(value) && value.length > 40) {
+    return JSON.stringify(value.slice(-40));
+  }
+  return serialized;
 }
 
 /**
@@ -252,45 +310,50 @@ export function safeSet(key, value) {
     return true;
   } catch (err) {
     if (isQuotaExceededError(err)) {
-      const freed = pruneStorageToFreeSpace();
-      if (freed) {
-        try {
-          // Si estamos guardando la colección que saturó, compactar los intentos antiguos del propio valor antes de reintentar
-          let payloadToRetry = serialized;
-          if (key === STORAGE_KEYS.SIM_HISTORY && Array.isArray(value)) {
-            const compacted = value.map((att, idx) => {
-              if (idx >= 5 && ((att.evaluatedOrig && att.evaluatedOrig.length > 0) || (att.evaluatedTyped && att.evaluatedTyped.length > 0))) {
-                return {
-                  ...att,
-                  evaluatedOrig: [],
-                  evaluatedTyped: []
-                };
-              }
-              return att;
-            });
-            payloadToRetry = JSON.stringify(compacted);
-          } else if (key === STORAGE_KEYS.THEORY_HISTORY && Array.isArray(value) && value.length > 10) {
-            payloadToRetry = JSON.stringify(value.slice(0, 10));
-          } else if (key === STORAGE_KEYS.TRAINING_HISTORY && Array.isArray(value) && value.length > 40) {
-            payloadToRetry = JSON.stringify(value.slice(-40));
-          }
+      console.warn('[storageService] Cuota de almacenamiento excedida. Ejecutando poda progresiva por etapas...');
+      const payloadToRetry = buildCompactedPayload(key, value, serialized);
+      let anyFreed = false;
+      let retriedWithCompacted = false;
+      let lastRetryErr = err;
 
+      for (const stageKey of PRUNE_STAGES) {
+        const freed = pruneStorageToFreeSpace(stageKey);
+        if (!freed) continue;
+
+        anyFreed = true;
+        retriedWithCompacted = true;
+        try {
           window.localStorage.setItem(key, payloadToRetry);
           memoryStore.set(key, payloadToRetry);
           memoryFallbackKeys.delete(key);
           return true;
         } catch (retryErr) {
-          console.error(`[storageService] Cuota excedida tras poda para "${key}". Retenido en memoria.`, retryErr);
-          memoryFallbackKeys.add(key);
-          isMemoryFallback = true;
-          return false;
+          lastRetryErr = retryErr;
+          if (!isQuotaExceededError(retryErr)) {
+            break;
+          }
         }
-      } else {
-        console.error(`[storageService] Almacenamiento lleno y no fue posible podar más para "${key}". Retenido en memoria.`, err);
-        memoryFallbackKeys.add(key);
-        isMemoryFallback = true;
-        return false;
       }
+
+      if (!retriedWithCompacted && payloadToRetry !== serialized) {
+        try {
+          window.localStorage.setItem(key, payloadToRetry);
+          memoryStore.set(key, payloadToRetry);
+          memoryFallbackKeys.delete(key);
+          return true;
+        } catch (retryErr) {
+          lastRetryErr = retryErr;
+        }
+      }
+
+      if (anyFreed) {
+        console.error(`[storageService] Cuota excedida tras poda progresiva para "${key}". Retenido en memoria.`, lastRetryErr);
+      } else {
+        console.error(`[storageService] Almacenamiento lleno y no fue posible podar más para "${key}". Retenido en memoria.`, lastRetryErr);
+      }
+      memoryFallbackKeys.add(key);
+      isMemoryFallback = true;
+      return false;
     } else {
       console.error(`[storageService] Error al escribir clave "${key}" en localStorage. Retenido en memoria.`, err);
       memoryFallbackKeys.add(key);
@@ -721,10 +784,41 @@ export function clearTrainingHistory() {
 // 6. HISTORIAL DE APUNTES TEÓRICOS (dactilografia_teoria_historial)
 // ==========================================
 
+let _lastTheoryNoteId = 0;
+
+/**
+ * Generador de identificadores monotónicos crecientes en formato string para apuntes teóricos.
+ * Previene colisiones en ráfagas dentro del mismo milisegundo y maneja IDs faltantes o vacíos.
+ * @param {Array} [existingList=[]]
+ * @returns {string}
+ */
+export function generateTheoryNoteId(existingList = []) {
+  const now = Date.now();
+  let maxExisting = 0;
+  if (Array.isArray(existingList)) {
+    for (const item of existingList) {
+      const rawId = item?.id;
+      if (rawId === undefined || rawId === null || String(rawId).trim() === '') {
+        continue;
+      }
+      const num = Number(rawId);
+      if (Number.isFinite(num) && num > maxExisting) {
+        maxExisting = num;
+      }
+    }
+  }
+  _lastTheoryNoteId = Math.max(now, _lastTheoryNoteId + 1, Math.floor(maxExisting) + 1);
+  return String(_lastTheoryNoteId);
+}
+
 export function normalizeTheoryNote(item) {
   if (!item || typeof item !== 'object') return null;
 
-  const id = item.id !== undefined && item.id !== null ? String(item.id) : String(Date.now());
+  const hasExplicitId =
+    item.id !== undefined &&
+    item.id !== null &&
+    String(item.id).trim() !== '';
+  const id = hasExplicitId ? String(item.id) : generateTheoryNoteId();
   const title = typeof item.title === 'string' && item.title.trim()
     ? item.title.trim()
     : 'Texto sin título';
@@ -770,7 +864,19 @@ export function saveTheoryNote(note) {
   }
 
   const current = getTheoryHistory();
-  const noteId = note.id !== undefined && note.id !== null ? String(note.id) : String(Date.now());
+  const hasExplicitId =
+    note.id !== undefined &&
+    note.id !== null &&
+    String(note.id).trim() !== '';
+  const noteId = hasExplicitId
+    ? String(note.id)
+    : generateTheoryNoteId(current);
+  if (hasExplicitId) {
+    const numId = Number(noteId);
+    if (Number.isFinite(numId) && numId > _lastTheoryNoteId) {
+      _lastTheoryNoteId = Math.floor(numId);
+    }
+  }
   const norm = normalizeTheoryNote({ ...note, id: noteId });
 
   const existingIdx = current.findIndex(n => n.id === noteId);
@@ -971,6 +1077,7 @@ const storageService = {
   saveTheoryNote,
   deleteTheoryNote,
   clearTheoryHistory,
+  generateTheoryNoteId,
   runMigrations,
   safeGet,
   safeSet,

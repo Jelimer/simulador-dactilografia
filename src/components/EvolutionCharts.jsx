@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, memo } from 'react';
 import { 
     Zap, Trophy, Target, BarChart3, Clock, AlertCircle, Calendar 
 } from 'lucide-react';
@@ -23,7 +23,7 @@ import {
 /**
  * Barra superior de resumen estadístico (R3)
  */
-const SummaryPanel = ({ summary }) => {
+const SummaryPanel = memo(({ summary }) => {
     return (
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 w-full mb-6">
             {/* PPM Promedio */}
@@ -82,7 +82,8 @@ const SummaryPanel = ({ summary }) => {
             </div>
         </div>
     );
-};
+});
+SummaryPanel.displayName = 'SummaryPanel';
 
 /**
  * Tooltip Flotante Estilizado Glassmorphism (R3)
@@ -187,7 +188,7 @@ const FloatingTooltip = ({ attempt, index, xPercent }) => {
 // ==========================================
 // 1. GRÁFICO DE VELOCIDAD PPM (BARRAS ESTILIZADAS CON GRADIENTE)
 // ==========================================
-const SpeedChart = ({ validAttempts, hoveredIndex, setHoveredIndex, activeChart, setActiveChart, isDark }) => {
+const SpeedChart = memo(({ validAttempts, hoveredIndex, setHoveredIndex, isActiveChart, setActiveChart, isDark }) => {
     const N = validAttempts.length;
     const paddingLeft = 45;
     const paddingRight = 20;
@@ -211,7 +212,7 @@ const SpeedChart = ({ validAttempts, hoveredIndex, setHoveredIndex, activeChart,
     const gridColor = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.06)';
     const textColor = isDark ? '#94a3b8' : '#64748b';
 
-    const isThisChartActive = activeChart === 'speed';
+    const isThisChartActive = isActiveChart;
     const activeAttempt = isThisChartActive && hoveredIndex !== null && hoveredIndex < N ? validAttempts[hoveredIndex] : null;
     const activePercentX = activeAttempt ? ((paddingLeft + (hoveredIndex + 0.5) * slotW) / svgW) * 100 : 50;
 
@@ -231,7 +232,7 @@ const SpeedChart = ({ validAttempts, hoveredIndex, setHoveredIndex, activeChart,
                 className="relative w-full overflow-visible"
                 onMouseLeave={() => { setHoveredIndex(null); setActiveChart(null); }}
                 onClick={(e) => {
-                    if (e.target.tagName !== 'rect') {
+                    if (e.target.tagName?.toLowerCase() !== 'rect') {
                         setHoveredIndex(null);
                         setActiveChart(null);
                     }
@@ -364,16 +365,28 @@ const SpeedChart = ({ validAttempts, hoveredIndex, setHoveredIndex, activeChart,
                                     width={slotW} 
                                     height={chartH + paddingBottom} 
                                     fill="transparent" 
-                                    className="cursor-pointer focus:outline-none"
+                                    className="cursor-pointer chart-focusable-rect"
                                     tabIndex="0"
                                     role="button"
                                     aria-label={`Intento ${idx + 1}: ${Math.round(wpmVal)} PPM`}
                                     onMouseEnter={() => { setHoveredIndex(idx); setActiveChart('speed'); }}
                                     onFocus={() => { setHoveredIndex(idx); setActiveChart('speed'); }}
                                     onBlur={() => { setHoveredIndex(null); setActiveChart(null); }}
+                                    onKeyDown={(e) => {
+                                        if (e.key === 'Enter' || e.key === ' ') {
+                                            e.preventDefault();
+                                            if (hoveredIndex === idx && isActiveChart) {
+                                                setHoveredIndex(null);
+                                                setActiveChart(null);
+                                            } else {
+                                                setHoveredIndex(idx);
+                                                setActiveChart('speed');
+                                            }
+                                        }
+                                    }}
                                     onClick={(e) => {
                                         e.stopPropagation();
-                                        if (hoveredIndex === idx && activeChart === 'speed') {
+                                        if (hoveredIndex === idx && isActiveChart) {
                                             setHoveredIndex(null);
                                             setActiveChart(null);
                                         } else {
@@ -384,7 +397,7 @@ const SpeedChart = ({ validAttempts, hoveredIndex, setHoveredIndex, activeChart,
                                     onTouchStart={(e) => {
                                         if (e.touches && e.touches.length > 1) return;
                                         e.stopPropagation();
-                                        if (hoveredIndex === idx && activeChart === 'speed') {
+                                        if (hoveredIndex === idx && isActiveChart) {
                                             setHoveredIndex(null);
                                             setActiveChart(null);
                                         } else {
@@ -400,12 +413,13 @@ const SpeedChart = ({ validAttempts, hoveredIndex, setHoveredIndex, activeChart,
             </div>
         </div>
     );
-};
+});
+SpeedChart.displayName = 'SpeedChart';
 
 // ==========================================
 // 2. GRÁFICO DE PRECISIÓN % (LOLLIPOP MODERNO CON CÓDIGO DE COLORES)
 // ==========================================
-const PrecisionChart = ({ validAttempts, hoveredIndex, setHoveredIndex, activeChart, setActiveChart, isDark }) => {
+const PrecisionChart = memo(({ validAttempts, hoveredIndex, setHoveredIndex, isActiveChart, setActiveChart, isDark }) => {
     const N = validAttempts.length;
     const paddingLeft = 45;
     const paddingRight = 20;
@@ -429,7 +443,7 @@ const PrecisionChart = ({ validAttempts, hoveredIndex, setHoveredIndex, activeCh
     const gridColor = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.06)';
     const textColor = isDark ? '#94a3b8' : '#64748b';
 
-    const isThisChartActive = activeChart === 'precision';
+    const isThisChartActive = isActiveChart;
     const activeAttempt = isThisChartActive && hoveredIndex !== null && hoveredIndex < N ? validAttempts[hoveredIndex] : null;
     const activePercentX = activeAttempt ? ((paddingLeft + (hoveredIndex + 0.5) * slotW) / svgW) * 100 : 50;
 
@@ -459,7 +473,8 @@ const PrecisionChart = ({ validAttempts, hoveredIndex, setHoveredIndex, activeCh
                 className="relative w-full overflow-visible"
                 onMouseLeave={() => { setHoveredIndex(null); setActiveChart(null); }}
                 onClick={(e) => {
-                    if (e.target.tagName !== 'circle' && e.target.tagName !== 'line' && e.target.tagName !== 'rect') {
+                    const tag = e.target.tagName?.toLowerCase();
+                    if (tag !== 'circle' && tag !== 'line' && tag !== 'rect') {
                         setHoveredIndex(null);
                         setActiveChart(null);
                     }
@@ -635,16 +650,28 @@ const PrecisionChart = ({ validAttempts, hoveredIndex, setHoveredIndex, activeCh
                                     width={slotW} 
                                     height={chartH + paddingBottom} 
                                     fill="transparent" 
-                                    className="cursor-pointer focus:outline-none"
+                                    className="cursor-pointer chart-focusable-rect"
                                     tabIndex="0"
                                     role="button"
                                     aria-label={`Intento ${idx + 1}: ${Math.round(precVal)}% de precisión`}
                                     onMouseEnter={() => { setHoveredIndex(idx); setActiveChart('precision'); }}
                                     onFocus={() => { setHoveredIndex(idx); setActiveChart('precision'); }}
                                     onBlur={() => { setHoveredIndex(null); setActiveChart(null); }}
+                                    onKeyDown={(e) => {
+                                        if (e.key === 'Enter' || e.key === ' ') {
+                                            e.preventDefault();
+                                            if (hoveredIndex === idx && isActiveChart) {
+                                                setHoveredIndex(null);
+                                                setActiveChart(null);
+                                            } else {
+                                                setHoveredIndex(idx);
+                                                setActiveChart('precision');
+                                            }
+                                        }
+                                    }}
                                     onClick={(e) => {
                                         e.stopPropagation();
-                                        if (hoveredIndex === idx && activeChart === 'precision') {
+                                        if (hoveredIndex === idx && isActiveChart) {
                                             setHoveredIndex(null);
                                             setActiveChart(null);
                                         } else {
@@ -655,7 +682,7 @@ const PrecisionChart = ({ validAttempts, hoveredIndex, setHoveredIndex, activeCh
                                     onTouchStart={(e) => {
                                         if (e.touches && e.touches.length > 1) return;
                                         e.stopPropagation();
-                                        if (hoveredIndex === idx && activeChart === 'precision') {
+                                        if (hoveredIndex === idx && isActiveChart) {
                                             setHoveredIndex(null);
                                             setActiveChart(null);
                                         } else {
@@ -671,12 +698,13 @@ const PrecisionChart = ({ validAttempts, hoveredIndex, setHoveredIndex, activeCh
             </div>
         </div>
     );
-};
+});
+PrecisionChart.displayName = 'PrecisionChart';
 
 // ==========================================
 // 3. GRÁFICO COMBINADO DE VELOCIDAD Y PRECISIÓN (CURVAS BÉZIER SUAVES)
 // ==========================================
-const CombinedChart = ({ validAttempts, hoveredIndex, setHoveredIndex, activeChart, setActiveChart, isDark }) => {
+const CombinedChart = memo(({ validAttempts, hoveredIndex, setHoveredIndex, isActiveChart, setActiveChart, isDark }) => {
     const N = validAttempts.length;
     const paddingLeft = 45;
     const paddingRight = 45;
@@ -741,7 +769,7 @@ const CombinedChart = ({ validAttempts, hoveredIndex, setHoveredIndex, activeCha
     const gridColor = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.06)';
     const textColor = isDark ? '#94a3b8' : '#64748b';
 
-    const isThisChartActive = activeChart === 'combined';
+    const isThisChartActive = isActiveChart;
     const activeAttempt = isThisChartActive && hoveredIndex !== null && hoveredIndex < N ? validAttempts[hoveredIndex] : null;
     const activePoint = isThisChartActive && hoveredIndex !== null && hoveredIndex < points.length ? points[hoveredIndex] : null;
     const activePercentX = activePoint ? (activePoint.x / svgW) * 100 : 50;
@@ -775,7 +803,8 @@ const CombinedChart = ({ validAttempts, hoveredIndex, setHoveredIndex, activeCha
                 className="relative w-full overflow-visible"
                 onMouseLeave={() => { setHoveredIndex(null); setActiveChart(null); }}
                 onClick={(e) => {
-                    if (e.target.tagName !== 'circle' && e.target.tagName !== 'path' && e.target.tagName !== 'rect') {
+                    const tag = e.target.tagName?.toLowerCase();
+                    if (tag !== 'circle' && tag !== 'path' && tag !== 'rect') {
                         setHoveredIndex(null);
                         setActiveChart(null);
                     }
@@ -1067,16 +1096,28 @@ const CombinedChart = ({ validAttempts, hoveredIndex, setHoveredIndex, activeCha
                                             width={rectW} 
                                             height={chartH + paddingBottom} 
                                             fill="transparent" 
-                                            className="cursor-pointer focus:outline-none"
+                                            className="cursor-pointer chart-focusable-rect"
                                             tabIndex="0"
                                             role="button"
                                             aria-label={`Intento ${idx + 1}: ${Math.round(p.wpm)} PPM, ${Math.round(p.prec)}% de precisión`}
                                             onMouseEnter={() => { setHoveredIndex(idx); setActiveChart('combined'); }}
                                             onFocus={() => { setHoveredIndex(idx); setActiveChart('combined'); }}
                                             onBlur={() => { setHoveredIndex(null); setActiveChart(null); }}
+                                            onKeyDown={(e) => {
+                                                if (e.key === 'Enter' || e.key === ' ') {
+                                                    e.preventDefault();
+                                                    if (hoveredIndex === idx && isActiveChart) {
+                                                        setHoveredIndex(null);
+                                                        setActiveChart(null);
+                                                    } else {
+                                                        setHoveredIndex(idx);
+                                                        setActiveChart('combined');
+                                                    }
+                                                }
+                                            }}
                                             onClick={(e) => {
                                                 e.stopPropagation();
-                                                if (hoveredIndex === idx && activeChart === 'combined') {
+                                                if (hoveredIndex === idx && isActiveChart) {
                                                     setHoveredIndex(null);
                                                     setActiveChart(null);
                                                 } else {
@@ -1087,7 +1128,7 @@ const CombinedChart = ({ validAttempts, hoveredIndex, setHoveredIndex, activeCha
                                             onTouchStart={(e) => {
                                                 if (e.touches && e.touches.length > 1) return;
                                                 e.stopPropagation();
-                                                if (hoveredIndex === idx && activeChart === 'combined') {
+                                                if (hoveredIndex === idx && isActiveChart) {
                                                     setHoveredIndex(null);
                                                     setActiveChart(null);
                                                 } else {
@@ -1105,7 +1146,8 @@ const CombinedChart = ({ validAttempts, hoveredIndex, setHoveredIndex, activeCha
             </div>
         </div>
     );
-};
+});
+CombinedChart.displayName = 'CombinedChart';
 
 // ==========================================
 // COMPONENTE PRINCIPAL: EVOLUTION CHARTS
@@ -1150,17 +1192,17 @@ export default function EvolutionCharts({ filteredAttempts, theme }) {
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 w-full">
                 <SpeedChart 
                     validAttempts={validAttempts} 
-                    hoveredIndex={hoveredIndex} 
+                    hoveredIndex={activeChart === 'speed' ? hoveredIndex : null} 
                     setHoveredIndex={setHoveredIndex} 
-                    activeChart={activeChart} 
+                    isActiveChart={activeChart === 'speed'} 
                     setActiveChart={setActiveChart} 
                     isDark={isDark} 
                 />
                 <PrecisionChart 
                     validAttempts={validAttempts} 
-                    hoveredIndex={hoveredIndex} 
+                    hoveredIndex={activeChart === 'precision' ? hoveredIndex : null} 
                     setHoveredIndex={setHoveredIndex} 
-                    activeChart={activeChart} 
+                    isActiveChart={activeChart === 'precision'} 
                     setActiveChart={setActiveChart} 
                     isDark={isDark} 
                 />
@@ -1169,9 +1211,9 @@ export default function EvolutionCharts({ filteredAttempts, theme }) {
             {/* R2.3. Gráfico Combinado con Curvas Bézier Suaves y Área Translúcida */}
             <CombinedChart 
                 validAttempts={validAttempts} 
-                hoveredIndex={hoveredIndex} 
+                hoveredIndex={activeChart === 'combined' ? hoveredIndex : null} 
                 setHoveredIndex={setHoveredIndex} 
-                activeChart={activeChart} 
+                isActiveChart={activeChart === 'combined'} 
                 setActiveChart={setActiveChart} 
                 isDark={isDark} 
             />

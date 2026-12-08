@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useRef, useMemo, Suspense, lazy } from 'react';
 import storageService from './services/storage/storageService';
 import ErrorBoundary from './components/ErrorBoundary.jsx';
-import EvolutionCharts from './components/EvolutionCharts.jsx';
+import SimuladorReferenceText from './components/SimuladorReferenceText.jsx';
+import TrainingCharStream from './components/TrainingCharStream.jsx';
+import { getWordCursorState } from './utils/typingMetrics.js';
 import { LEGAL_TEXTS } from './constants/legalTexts.js';
 import { TRAINING_LESSONS, KEYBOARD_ROWS, getFingerForKey } from './constants/trainingLessons.js';
 import { playTypingSound } from './services/audio/typingAudio.js';
@@ -14,7 +16,15 @@ import {
     Menu, X, Printer, Flame, Zap, Edit3, AlertTriangle, Plus, FilePlus
 } from 'lucide-react';
 
+const EvolutionCharts = lazy(() => import('./components/EvolutionCharts.jsx'));
 const PreparacionTeorica = lazy(() => import('./components/PreparacionTeorica.jsx'));
+
+const clampInt = (value, min, max, fallback) => {
+    if (value === '' || value === null || value === undefined) return fallback;
+    const num = Number(value);
+    if (!Number.isFinite(num)) return fallback;
+    return Math.min(max, Math.max(min, Math.round(num)));
+};
 
 // ==========================================
 // 3. COMPONENTES COMPARTIDOS
@@ -35,7 +45,19 @@ const Header = ({ activeTab, setActiveTab, theme, setTheme }) => {
         <header className="bg-white border-b border-gray-200 shadow-sm relative z-30">
             <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
                 <div className="flex justify-between h-16 items-center">
-                    <div className="flex items-center space-x-3 cursor-pointer select-none" onClick={() => handleTabChange('simulador', setActiveTab)}>
+                    <div
+                        role="button"
+                        tabIndex={0}
+                        aria-label="Ir a Simulador Judicial"
+                        className="flex items-center space-x-3 cursor-pointer select-none"
+                        onClick={() => handleTabChange('simulador', setActiveTab)}
+                        onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                handleTabChange('simulador', setActiveTab);
+                            }
+                        }}
+                    >
                         <div className="bg-[#002B5C] text-white p-2 rounded flex flex-col items-center leading-none shadow-sm">
                             <span className="font-bold text-lg">SI</span>
                             <span className="font-bold text-lg">PJ</span>
@@ -46,18 +68,24 @@ const Header = ({ activeTab, setActiveTab, theme, setTheme }) => {
                         </div>
                     </div>
                     <div className="flex items-center space-x-3">
-                        <nav className="hidden md:flex space-x-6">
+                        <nav className="hidden md:flex space-x-6" aria-label="Navegación principal">
                             <button 
+                                type="button"
+                                aria-current={activeTab === 'simulador' ? 'page' : undefined}
                                 onClick={() => handleTabChange('simulador', setActiveTab)}
                                 className={`font-semibold px-2 py-5 border-b-2 transition-colors cursor-pointer ${activeTab === 'simulador' ? 'text-[#002B5C] border-[#002B5C]' : 'text-gray-400 border-transparent hover:text-[#002B5C]'}`}>
                                 Simulador Judicial
                             </button>
                             <button 
+                                type="button"
+                                aria-current={activeTab === 'entrenamiento' ? 'page' : undefined}
                                 onClick={() => handleTabChange('entrenamiento', setActiveTab)}
                                 className={`font-semibold px-2 py-5 border-b-2 transition-colors flex items-center cursor-pointer ${activeTab === 'entrenamiento' ? 'text-blue-600 border-blue-600' : 'text-gray-400 border-transparent hover:text-blue-600'}`}>
                                 <Star className="w-4 h-4 mr-1" fill="currentColor"/> Entrenamiento de Dedos
                             </button>
                             <button 
+                                type="button"
+                                aria-current={activeTab === 'teoria' ? 'page' : undefined}
                                 onClick={() => handleTabChange('teoria', setActiveTab)}
                                 className={`font-semibold px-2 py-5 border-b-2 transition-colors flex items-center cursor-pointer ${activeTab === 'teoria' ? 'text-blue-600 border-blue-600' : 'text-gray-400 border-transparent hover:text-blue-600'}`}>
                                 <Award className="w-4 h-4 mr-1"/> Preparación Teórica
@@ -65,18 +93,22 @@ const Header = ({ activeTab, setActiveTab, theme, setTheme }) => {
                         </nav>
                         
                         <button 
+                            type="button"
                             onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
                             className="p-2.5 rounded-full border border-gray-200 hover:bg-gray-100 hover:text-gray-900 transition-colors flex items-center justify-center text-gray-500 shadow-sm cursor-pointer"
                             title={theme === 'dark' ? "Cambiar a Modo Claro" : "Cambiar a Modo Oscuro"}
+                            aria-label={theme === 'dark' ? "Cambiar a Modo Claro" : "Cambiar a Modo Oscuro"}
                         >
                             {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
                         </button>
 
                         {/* Botón menú móvil */}
                         <button 
+                            type="button"
                             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
                             className="md:hidden p-2 rounded-lg border border-gray-200 text-gray-600 hover:bg-gray-100 transition-colors cursor-pointer"
-                            aria-label="Abrir menú"
+                            aria-label={mobileMenuOpen ? "Cerrar menú" : "Abrir menú"}
+                            aria-expanded={mobileMenuOpen}
                         >
                             {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
                         </button>
@@ -88,18 +120,21 @@ const Header = ({ activeTab, setActiveTab, theme, setTheme }) => {
             {mobileMenuOpen && (
                 <div className="md:hidden bg-white border-b border-gray-200 px-4 pt-2 pb-4 space-y-2 shadow-lg">
                     <button 
+                        type="button"
                         onClick={() => { handleTabChange('simulador', setActiveTab); setMobileMenuOpen(false); }}
                         className={`w-full text-left px-3 py-2.5 rounded-lg font-semibold flex items-center justify-between cursor-pointer ${activeTab === 'simulador' ? 'bg-blue-50 text-[#002B5C] font-bold' : 'text-gray-600 hover:bg-gray-50'}`}>
                         <span>🏛️ Simulador Judicial</span>
                         {activeTab === 'simulador' && <span className="w-2 h-2 rounded-full bg-[#002B5C]"></span>}
                     </button>
                     <button 
+                        type="button"
                         onClick={() => { handleTabChange('entrenamiento', setActiveTab); setMobileMenuOpen(false); }}
                         className={`w-full text-left px-3 py-2.5 rounded-lg font-semibold flex items-center justify-between cursor-pointer ${activeTab === 'entrenamiento' ? 'bg-blue-50 text-blue-600 font-bold' : 'text-gray-600 hover:bg-gray-50'}`}>
                         <span className="flex items-center"><Star className="w-4 h-4 mr-2" fill="currentColor"/> Entrenamiento de Dedos</span>
                         {activeTab === 'entrenamiento' && <span className="w-2 h-2 rounded-full bg-blue-600"></span>}
                     </button>
                     <button 
+                        type="button"
                         onClick={() => { handleTabChange('teoria', setActiveTab); setMobileMenuOpen(false); }}
                         className={`w-full text-left px-3 py-2.5 rounded-lg font-semibold flex items-center justify-between cursor-pointer ${activeTab === 'teoria' ? 'bg-blue-50 text-blue-600 font-bold' : 'text-gray-600 hover:bg-gray-50'}`}>
                         <span className="flex items-center"><Award className="w-4 h-4 mr-2"/> Preparación Teórica</span>
@@ -137,19 +172,22 @@ const UserBar = () => {
                         <User className="w-4 h-4 text-blue-700" />
                         <input 
                             type="text" 
+                            aria-label="Nombre del postulante o juzgado"
                             className="px-2 py-1 border rounded bg-white text-slate-800 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500"
                             value={tempName}
                             onChange={(e) => setTempName(e.target.value)}
                             onKeyDown={(e) => { if (e.key === 'Enter') handleSaveName(); if (e.key === 'Escape') setIsEditing(false); }}
                             autoFocus
                         />
-                        <button onClick={handleSaveName} className="px-2 py-0.5 bg-blue-600 text-white rounded text-xs font-bold hover:bg-blue-700 cursor-pointer">Guardar</button>
+                        <button type="button" onClick={handleSaveName} className="px-2 py-0.5 bg-blue-600 text-white rounded text-xs font-bold hover:bg-blue-700 cursor-pointer">Guardar</button>
                     </div>
                 ) : (
                     <button 
+                        type="button"
                         onClick={() => { setTempName(userName); setIsEditing(true); }}
                         className="flex items-center font-semibold hover:text-blue-800 transition-colors group cursor-pointer"
                         title="Click para editar nombre o juzgado"
+                        aria-label={`Editar nombre del postulante: ${userName}`}
                     >
                         <User className="w-4 h-4 mr-2 text-blue-700"/> 
                         <span>{userName}</span>
@@ -181,8 +219,16 @@ const Simulador = () => {
     const [strictWarning, setStrictWarning] = useState(false);
     const [showActaModal, setShowActaModal] = useState(false);
     const textareaRef = useRef(null);
-    const referenceContainerRef = useRef(null);
-    const activeWordRef = useRef(null);
+    const strictWarningTimerRef = useRef(null);
+
+    // Limpiar timer de aviso estricto al desmontar
+    useEffect(() => {
+        return () => {
+            if (strictWarningTimerRef.current) {
+                clearTimeout(strictWarningTimerRef.current);
+            }
+        };
+    }, []);
 
     // Textos personalizados blindados con storageService
     const [rawCustomLegalTexts, _setCustomLegalTexts] = useState(() => {
@@ -223,37 +269,37 @@ const Simulador = () => {
         return selectedTextObject?.content ? selectedTextObject.content.trim().split(/\s+/) : [];
     }, [selectedTextObject]);
 
-    const currentWordIndex = useMemo(() => {
-        if (!typedText || !typedText.trim()) return 0;
-        const words = typedText.trim().split(/\s+/);
-        const endsWithSpace = /\s$/.test(typedText);
-        return endsWithSpace ? words.length : Math.max(0, words.length - 1);
-    }, [typedText]);
+    const { currentWordIndex, enteredWordsCount: currentWordsEntered } = useMemo(
+        () => getWordCursorState(typedText),
+        [typedText]
+    );
 
-    // Auto-scroll inteligente: mantiene la palabra activa siempre visible y centrada
+    const [candidateName, setCandidateName] = useState(() => storageService.getUserName());
+
     useEffect(() => {
-        if (activeWordRef.current && referenceContainerRef.current) {
-            const container = referenceContainerRef.current;
-            const activeEl = activeWordRef.current;
-            const containerRect = container.getBoundingClientRect();
-            const activeRect = activeEl.getBoundingClientRect();
-            const relativeTop = activeRect.top - containerRect.top;
-            if (relativeTop > container.clientHeight * 0.55 || relativeTop < 20) {
-                activeEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            }
-        }
-    }, [currentWordIndex]);
+        return storageService.onUserNameChange((newName) => {
+            setCandidateName(newName || storageService.getUserName());
+        });
+    }, []);
 
-    const candidateName = storageService.getUserName();
+    useEffect(() => {
+        if (!showActaModal) return;
+        const handleEsc = (e) => {
+            if (e.key === 'Escape') {
+                setShowActaModal(false);
+            }
+        };
+        window.addEventListener('keydown', handleEsc);
+        return () => window.removeEventListener('keydown', handleEsc);
+    }, [showActaModal]);
 
     const handleFinish = () => {
         setIsActive(false);
-        const timeSpentSec = timeLimitMinutes * 60 - timeRemaining;
-        const evalResult = evaluateTyping(selectedTextObject.content, typedText, timeSpentSec, requiredWords);
+        const safeMinutes = clampInt(timeLimitMinutes, 1, 60, 5);
+        const safeRequired = clampInt(requiredWords, 1, 2000, 140);
+        const timeSpentSec = safeMinutes * 60 - timeRemaining;
+        const evalResult = evaluateTyping(selectedTextObject.content, typedText, timeSpentSec, safeRequired);
         const timeSpentMinutes = timeSpentSec / 60;
-        const safeTime = timeSpentMinutes > 0 ? timeSpentMinutes : (1/60); 
-        const wpm = (evalResult.accountedWords / safeTime).toFixed(1);
-        const errorsPerMinute = ((evalResult.majorErrors + evalResult.minorErrors) / safeTime).toFixed(1);
 
         const newResult = {
             ...evalResult,
@@ -268,12 +314,12 @@ const Simulador = () => {
             }),
             textId: selectedTextId,
             textTitle: selectedTextObject.title,
-            timeLimitMinutes,
-            requiredWords,
-            wpm,
-            errorsPerMinute,
+            timeLimitMinutes: safeMinutes,
+            requiredWords: safeRequired,
+            wpm: evalResult.wpm,
+            errorsPerMinute: evalResult.errorsPerMinute,
             timeSpentMinutes,
-            passed: evalResult.accountedWords >= requiredWords,
+            passed: evalResult.passed,
             strictMode
         };
 
@@ -313,10 +359,25 @@ const Simulador = () => {
     }, [isActive, timeRemaining]);
 
     const handleStart = () => {
+        const safeMinutes = clampInt(timeLimitMinutes, 1, 60, 5);
+        const safeRequired = clampInt(requiredWords, 1, 2000, 140);
+        setTimeLimitMinutes(safeMinutes);
+        setRequiredWords(safeRequired);
         setTypedText(''); 
-        setTimeRemaining(timeLimitMinutes * 60); 
+        setTimeRemaining(safeMinutes * 60); 
         setIsActive(true); 
         setPhase('typing');
+    };
+
+    const handleDeleteSelectedCustomText = () => {
+        if (!selectedTextObject?.isCustom) return;
+        if (!window.confirm(`¿Seguro que deseas eliminar el texto personalizado "${selectedTextObject.title}"?`)) {
+            return;
+        }
+        const targetId = selectedTextObject.id;
+        storageService.deleteCustomText(targetId);
+        setCustomLegalTexts(prev => prev.filter(t => t.id !== targetId));
+        setSelectedTextId(LEGAL_TEXTS[0].id);
     };
 
     const handleSaveCustomText = () => {
@@ -355,8 +416,8 @@ const Simulador = () => {
     };
 
     // Live WPM calculation during typing
-    const currentElapsedSec = Math.max(1, (timeLimitMinutes * 60) - timeRemaining);
-    const currentWordsEntered = typedText.trim().split(/\s+/).filter(Boolean).length;
+    const safeLiveMinutes = clampInt(timeLimitMinutes, 1, 60, 5);
+    const currentElapsedSec = Math.max(1, (safeLiveMinutes * 60) - timeRemaining);
     const currentLiveWPM = Math.round((currentWordsEntered / currentElapsedSec) * 60);
 
     return (
@@ -420,26 +481,57 @@ const Simulador = () => {
 
                         <div className="space-y-6">
                             <div>
-                                <label className="block text-sm font-semibold text-gray-700 mb-2">Texto a copiar:</label>
-                                <select className="w-full p-3 border border-gray-300 rounded focus:ring-2 focus:ring-[#002B5C]" value={selectedTextId} onChange={(e) => setSelectedTextId(Number(e.target.value))}>
-                                    <optgroup label="Textos Oficiales Predefinidos">
-                                        {LEGAL_TEXTS.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}
-                                    </optgroup>
-                                    {customLegalTexts.length > 0 && (
-                                        <optgroup label="Mis Textos Personalizados">
-                                            {customLegalTexts.map(t => <option key={t.id} value={t.id}>⭐ {t.title}</option>)}
+                                <label htmlFor="sim-text-select" className="block text-sm font-semibold text-gray-700 mb-2">Texto a copiar:</label>
+                                <div className="flex items-center gap-2">
+                                    <select id="sim-text-select" className="w-full p-3 border border-gray-300 rounded focus:ring-2 focus:ring-[#002B5C]" value={selectedTextId} onChange={(e) => setSelectedTextId(Number(e.target.value))}>
+                                        <optgroup label="Textos Oficiales Predefinidos">
+                                            {LEGAL_TEXTS.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}
                                         </optgroup>
+                                        {customLegalTexts.length > 0 && (
+                                            <optgroup label="Mis Textos Personalizados">
+                                                {customLegalTexts.map(t => <option key={t.id} value={t.id}>⭐ {t.title}</option>)}
+                                            </optgroup>
+                                        )}
+                                    </select>
+                                    {selectedTextObject?.isCustom && (
+                                        <button
+                                            type="button"
+                                            onClick={handleDeleteSelectedCustomText}
+                                            className="p-3 text-red-500 hover:text-red-700 hover:bg-red-50 border border-red-200 rounded transition-colors cursor-pointer shrink-0"
+                                            title="Eliminar texto personalizado"
+                                            aria-label={`Eliminar texto personalizado ${selectedTextObject.title}`}
+                                        >
+                                            <Trash className="w-4 h-4" />
+                                        </button>
                                     )}
-                                </select>
+                                </div>
                             </div>
                             <div className="grid grid-cols-2 gap-6">
                                 <div>
-                                    <label className="block text-sm font-semibold text-gray-700 mb-2">Minutos:</label>
-                                    <input type="number" min="1" max="15" className="w-full p-3 border border-gray-300 rounded focus:ring-2 focus:ring-[#002B5C]" value={timeLimitMinutes} onChange={(e) => setTimeLimitMinutes(Number(e.target.value))} />
+                                    <label htmlFor="sim-minutes-input" className="block text-sm font-semibold text-gray-700 mb-2">Minutos:</label>
+                                    <input
+                                        id="sim-minutes-input"
+                                        type="number"
+                                        min="1"
+                                        max="60"
+                                        className="w-full p-3 border border-gray-300 rounded focus:ring-2 focus:ring-[#002B5C]"
+                                        value={timeLimitMinutes}
+                                        onChange={(e) => setTimeLimitMinutes(e.target.value)}
+                                        onBlur={() => setTimeLimitMinutes(prev => clampInt(prev, 1, 60, 5))}
+                                    />
                                 </div>
                                 <div>
-                                    <label className="block text-sm font-semibold text-gray-700 mb-2">Palabras mínimas (Baremo oficial: 140):</label>
-                                    <input type="number" min="10" max="1000" className="w-full p-3 border border-gray-300 rounded focus:ring-2 focus:ring-[#002B5C]" value={requiredWords} onChange={(e) => setRequiredWords(Number(e.target.value))} />
+                                    <label htmlFor="sim-words-input" className="block text-sm font-semibold text-gray-700 mb-2">Palabras mínimas (Baremo oficial: 140):</label>
+                                    <input
+                                        id="sim-words-input"
+                                        type="number"
+                                        min="1"
+                                        max="2000"
+                                        className="w-full p-3 border border-gray-300 rounded focus:ring-2 focus:ring-[#002B5C]"
+                                        value={requiredWords}
+                                        onChange={(e) => setRequiredWords(e.target.value)}
+                                        onBlur={() => setRequiredWords(prev => clampInt(prev, 1, 2000, 140))}
+                                    />
                                 </div>
                             </div>
 
@@ -457,13 +549,14 @@ const Simulador = () => {
                                         type="checkbox" 
                                         checked={strictMode} 
                                         onChange={(e) => setStrictMode(e.target.checked)} 
+                                        aria-label="Activar Modo Examen Estricto (Sin Backspace)"
                                         className="sr-only peer"
                                     />
-                                    <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#002B5C]"></div>
+                                    <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus-visible:ring-2 peer-focus-visible:ring-blue-500 peer-focus-visible:ring-offset-2 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#002B5C]"></div>
                                 </label>
                             </div>
 
-                            <button onClick={handleStart} className="w-full bg-[#002B5C] hover:bg-blue-900 text-white font-bold py-4 px-6 rounded-lg text-lg flex justify-center items-center transition-colors shadow cursor-pointer">
+                            <button type="button" onClick={handleStart} className="w-full bg-[#002B5C] hover:bg-blue-900 text-white font-bold py-4 px-6 rounded-lg text-lg flex justify-center items-center transition-colors shadow cursor-pointer">
                                 <Play className="w-5 h-5 mr-2" /> Iniciar Simulador
                             </button>
                         </div>
@@ -532,6 +625,7 @@ const Simulador = () => {
                                                 <td className="py-3 text-center whitespace-nowrap">
                                                     <div className="flex justify-center space-x-2">
                                                         <button 
+                                                            type="button"
                                                             onClick={() => {
                                                                 setResults(attempt);
                                                                 setRequiredWords(attempt.requiredWords);
@@ -539,13 +633,16 @@ const Simulador = () => {
                                                             }}
                                                             className="p-1 text-blue-500 hover:text-blue-700 rounded hover:bg-blue-50 transition cursor-pointer"
                                                             title="Ver Detalle"
+                                                            aria-label={`Ver detalle del intento ${attempt.timestamp}`}
                                                         >
                                                             <Eye className="w-4 h-4" />
                                                         </button>
                                                         <button 
+                                                            type="button"
                                                             onClick={(e) => deleteSimAttempt(attempt.id, e)}
                                                             className="p-1 text-red-400 hover:text-red-600 rounded hover:bg-red-50 transition cursor-pointer"
                                                             title="Eliminar"
+                                                            aria-label={`Eliminar intento ${attempt.timestamp}`}
                                                         >
                                                             <Trash className="w-4 h-4" />
                                                         </button>
@@ -580,39 +677,17 @@ const Simulador = () => {
                     </div>
 
                     {strictWarning && (
-                        <div className="mb-3 p-2 bg-red-100 border border-red-300 text-red-700 text-xs font-bold rounded text-center">
+                        <div role="alert" className="mb-3 p-2 bg-red-100 border border-red-300 text-red-700 text-xs font-bold rounded text-center">
                             ⚠️ Modo Examen Estricto: No está permitido borrar caracteres con retroceso.
                         </div>
                     )}
 
                     {/* Contenedor de Texto con Auto-Scroll Inteligente y Resaltado de Palabra Activa */}
-                    <div 
-                        ref={referenceContainerRef}
-                        className="mb-6 p-4 bg-[#f8fafc] border rounded text-justify font-serif text-gray-800 select-none text-base leading-relaxed max-h-48 overflow-y-auto relative scroll-smooth shadow-inner"
-                    >
-                        {referenceWords.map((word, idx) => {
-                            const isCurrent = idx === currentWordIndex;
-                            const isPast = idx < currentWordIndex;
-                            return (
-                                <span
-                                    key={idx}
-                                    ref={isCurrent ? activeWordRef : null}
-                                    className={`inline-block mr-1.5 px-1 py-0.5 rounded transition-all duration-150 ${
-                                        isCurrent 
-                                            ? 'bg-blue-600 text-white font-bold shadow-sm ring-2 ring-blue-300 scale-105' 
-                                            : isPast 
-                                                ? 'text-gray-400 opacity-75' 
-                                                : 'text-gray-800'
-                                    }`}
-                                >
-                                    {word}
-                                </span>
-                            );
-                        })}
-                    </div>
+                    <SimuladorReferenceText referenceWords={referenceWords} currentWordIndex={currentWordIndex} />
 
                     <textarea
                         ref={textareaRef}
+                        aria-label="Área de escritura del examen"
                         className="w-full h-48 p-4 border-2 border-[#002B5C] rounded-lg focus:ring-4 focus:ring-blue-100 font-serif text-gray-800 text-base"
                         placeholder="Escriba aquí..."
                         value={typedText}
@@ -621,7 +696,13 @@ const Simulador = () => {
                             if (strictMode && e.key === 'Backspace') {
                                 e.preventDefault();
                                 setStrictWarning(true);
-                                setTimeout(() => setStrictWarning(false), 1500);
+                                if (strictWarningTimerRef.current) {
+                                    clearTimeout(strictWarningTimerRef.current);
+                                }
+                                strictWarningTimerRef.current = setTimeout(() => {
+                                    setStrictWarning(false);
+                                    strictWarningTimerRef.current = null;
+                                }, 1500);
                             }
                         }}
                         onPaste={(e) => e.preventDefault()}
@@ -748,16 +829,26 @@ const Simulador = () => {
 
                     {/* Modal Acta Oficial Imprimible */}
                     {showActaModal && (
-                        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+                        <div
+                            className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4"
+                            role="dialog"
+                            aria-modal="true"
+                            aria-labelledby="acta-modal-title"
+                            onClick={(e) => {
+                                if (e.target === e.currentTarget) {
+                                    setShowActaModal(false);
+                                }
+                            }}
+                        >
                             <div className="bg-white rounded-2xl max-w-2xl w-full p-8 shadow-2xl space-y-6 text-slate-900 relative max-h-[90vh] overflow-y-auto">
                                 <div className="text-center border-b pb-4">
                                     <div className="text-xs font-bold uppercase tracking-widest text-[#002B5C]">Poder Judicial de la Nación / Provincial</div>
-                                    <h3 className="text-2xl font-black text-slate-900 mt-1">ACTA DE EVALUACIÓN DACTILOGRÁFICA</h3>
+                                    <h3 id="acta-modal-title" className="text-2xl font-black text-slate-900 mt-1">ACTA DE EVALUACIÓN DACTILOGRÁFICA</h3>
                                     <p className="text-xs text-gray-500 mt-0.5">Concurso de Ingreso al Escalafón Administrativo</p>
                                 </div>
 
                                 <div className="grid grid-cols-2 gap-4 text-xs bg-slate-50 p-4 rounded-lg border">
-                                    <div><strong>Postulante:</strong> {candidateName}</div>
+                                    <div><strong>Postulante:</strong> {results.candidateName || candidateName}</div>
                                     <div><strong>Fecha y Hora:</strong> {results.timestamp}</div>
                                     <div><strong>Texto Evaluado:</strong> {results.textTitle}</div>
                                     <div><strong>Duración:</strong> {results.timeLimitMinutes} minutos</div>
@@ -1450,7 +1541,7 @@ const HandsKeyboardIntro = ({ step, lessonId }) => {
                         cy={coords.y + 24} 
                         r={44} 
                         fill="rgba(37, 99, 225, 0.12)" 
-                        className="animate-pulse"
+                        className="motion-safe:animate-pulse"
                     />
                 )}
                 {isHighlighted && (
@@ -1459,7 +1550,7 @@ const HandsKeyboardIntro = ({ step, lessonId }) => {
                         cy={coords.y + 24} 
                         r={28} 
                         fill="rgba(37, 99, 225, 0.22)" 
-                        className="animate-pulse"
+                        className="motion-safe:animate-pulse"
                     />
                 )}
                 <rect 
@@ -1527,7 +1618,7 @@ const HandsKeyboardIntro = ({ step, lessonId }) => {
                         height={48 + 16} 
                         rx={12} 
                         fill="rgba(37, 99, 225, 0.12)" 
-                        className="animate-pulse"
+                        className="motion-safe:animate-pulse"
                     />
                 )}
                 <rect 
@@ -1773,14 +1864,14 @@ const HandsKeyboardInteractive = React.memo(({ expectedChar, anchorKey }) => {
                             cy={coords.y + 24} 
                             r={44} 
                             fill="rgba(37, 99, 225, 0.12)" 
-                            className="animate-pulse"
+                            className="motion-safe:animate-pulse"
                         />
                         <circle 
                             cx={coords.x + 24} 
                             cy={coords.y + 24} 
                             r={28} 
                             fill="rgba(37, 99, 225, 0.22)" 
-                            className="animate-pulse"
+                            className="motion-safe:animate-pulse"
                         />
                     </>
                 )}
@@ -1791,14 +1882,14 @@ const HandsKeyboardInteractive = React.memo(({ expectedChar, anchorKey }) => {
                             cy={coords.y + 24} 
                             r={44} 
                             fill="rgba(249, 115, 22, 0.12)" 
-                            className="animate-pulse"
+                            className="motion-safe:animate-pulse"
                         />
                         <circle 
                             cx={coords.x + 24} 
                             cy={coords.y + 24} 
                             r={28} 
                             fill="rgba(249, 115, 22, 0.22)" 
-                            className="animate-pulse"
+                            className="motion-safe:animate-pulse"
                         />
                     </>
                 )}
@@ -1866,7 +1957,7 @@ const HandsKeyboardInteractive = React.memo(({ expectedChar, anchorKey }) => {
                             height={48 + 16} 
                             rx={12} 
                             fill="rgba(37, 99, 225, 0.12)" 
-                            className="animate-pulse"
+                            className="motion-safe:animate-pulse"
                         />
                     )}
                     <rect 
@@ -1939,6 +2030,25 @@ const TRAINING_SECTIONS = Object.entries(
     }, {})
 );
 
+function buildReinforcementLesson(keys) {
+    const patterns = [];
+    for (let i = 0; i < 16; i++) {
+        let word = "";
+        const len = Math.floor(Math.random() * 3) + 3;
+        for (let j = 0; j < len; j++) {
+            const char = keys[Math.floor(Math.random() * keys.length)];
+            word += (Math.random() > 0.8 && char.toLowerCase() !== char.toUpperCase()) ? char.toUpperCase() : char;
+        }
+        patterns.push(word);
+    }
+    return {
+        id: 999,
+        title: `Refuerzo: Teclas (${keys.join(', ').toUpperCase()})`,
+        text: patterns.join(' '),
+        section: 'Práctica Personalizada'
+    };
+}
+
 const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
     const history = useMemo(() => Array.isArray(rawHistory) ? rawHistory : [], [rawHistory]);
     const [lessonId, setLessonId] = useState(1);
@@ -1958,7 +2068,24 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
     const [ambientEnabled, setAmbientEnabled] = useState(false);
     const [fontSizeClass, setFontSizeClass] = useState('text-2xl'); // text-lg, text-2xl, text-3xl
     const [customReinforcementLesson, setCustomReinforcementLesson] = useState(null);
+    const [isFocusLost, setIsFocusLost] = useState(false);
     const ambientRef = useRef(null);
+    const errorFlashTimerRef = useRef(null);
+
+    useEffect(() => {
+        return () => {
+            if (errorFlashTimerRef.current) {
+                clearTimeout(errorFlashTimerRef.current);
+            }
+        };
+    }, []);
+
+    useEffect(() => {
+        window.isTypingActive = (phase === 'typing' && typedCount > 0);
+        return () => {
+            window.isTypingActive = false;
+        };
+    }, [phase, typedCount]);
 
     // Mapa de calor acumulado de errores por tecla
     const keyErrorMap = useMemo(() => {
@@ -1987,23 +2114,7 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
     const startCustomReinforcement = () => {
         if (weakestKeys.length === 0) return;
         const keys = weakestKeys.map(k => k.key);
-        const patterns = [];
-        for (let i = 0; i < 16; i++) {
-            let word = "";
-            const len = Math.floor(Math.random() * 3) + 3;
-            for (let j = 0; j < len; j++) {
-                const char = keys[Math.floor(Math.random() * keys.length)];
-                word += (Math.random() > 0.8 && char.toLowerCase() !== char.toUpperCase()) ? char.toUpperCase() : char;
-            }
-            patterns.push(word);
-        }
-        const text = patterns.join(' ');
-        const customObj = {
-            id: 999,
-            title: `Refuerzo: Teclas (${keys.join(', ').toUpperCase()})`,
-            text: text,
-            section: 'Práctica Personalizada'
-        };
+        const customObj = buildReinforcementLesson(keys);
         setCustomReinforcementLesson(customObj);
         setLessonId(999);
         setTypedCount(0);
@@ -2103,11 +2214,21 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
     const handleIntroKeyDown = (e) => {
         if (phase !== 'intro') return;
 
+        // Ignorar composición IME y teclas muertas (acentos en ES/LATAM)
+        if (
+            e.isComposing ||
+            e.key === 'Dead' ||
+            e.key === 'Process' ||
+            e.key === 'Unidentified' ||
+            e.key === 'Shift' ||
+            e.key === 'Control' ||
+            e.key === 'Alt' ||
+            e.key === 'Meta' ||
+            e.key === 'CapsLock'
+        ) return;
+
         // Prevent browser scrolling with space bar
         if (e.key === ' ') e.preventDefault();
-
-        // Skip modifiers
-        if (e.key === 'Shift' || e.key === 'Control' || e.key === 'Alt' || e.key === 'Meta' || e.key === 'CapsLock') return;
 
         const expectedKeyStep1 = lessonId === 26 ? 'e' : (lessonId === 51 ? 'v' : (lessonId === 41 ? 't' : (lessonId === 38 ? 'q' : (lessonId === 34 ? 'w' : (lessonId === 23 ? 'r' : (lessonId === 5 ? 'd' : (lessonId === 9 ? 's' : (lessonId === 12 ? 'a' : (lessonId === 18 ? 'g' : 'f')))))))));
         const expectedKeyStep2 = lessonId === 26 ? 'i' : (lessonId === 51 ? 'm' : (lessonId === 41 ? 'p' : (lessonId === 38 ? 'y' : (lessonId === 34 ? 'o' : (lessonId === 23 ? 'u' : (lessonId === 5 ? 'k' : (lessonId === 9 ? 'l' : (lessonId === 12 ? 'ñ' : (lessonId === 18 ? 'h' : 'j')))))))));
@@ -2145,8 +2266,18 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
     const handleKeyDown = (e) => {
         if (phase !== 'typing') return;
         
-        // Ignorar teclas modificadoras/especiales
-        if (e.key === 'Shift' || e.key === 'Control' || e.key === 'Alt' || e.key === 'Meta' || e.key === 'CapsLock') return;
+        // Ignorar composición IME, teclas muertas (acentos) y modificadoras
+        if (
+            e.isComposing ||
+            e.key === 'Dead' ||
+            e.key === 'Process' ||
+            e.key === 'Unidentified' ||
+            e.key === 'Shift' ||
+            e.key === 'Control' ||
+            e.key === 'Alt' ||
+            e.key === 'Meta' ||
+            e.key === 'CapsLock'
+        ) return;
 
         // hold key logic for lesson 16, 17, 31, 32, 47 & 48
         if (lessonId === 16 || lessonId === 17 || lessonId === 31 || lessonId === 32 || lessonId === 47 || lessonId === 48) {
@@ -2244,7 +2375,13 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
             // Retroalimentación visual rápida de parpadeo de error
             if (containerRef.current) {
                 containerRef.current.classList.add('bg-red-50');
-                setTimeout(() => containerRef.current?.classList.remove('bg-red-50'), 120);
+                if (errorFlashTimerRef.current) {
+                    clearTimeout(errorFlashTimerRef.current);
+                }
+                errorFlashTimerRef.current = setTimeout(() => {
+                    containerRef.current?.classList.remove('bg-red-50');
+                    errorFlashTimerRef.current = null;
+                }, 120);
             }
         }
     };
@@ -2278,6 +2415,26 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
     };
 
 
+    const handleRetryLesson = () => {
+        if (lessonId === 999) {
+            if (weakestKeys.length > 0) {
+                startCustomReinforcement();
+            } else if (customReinforcementLesson) {
+                setTypedCount(0);
+                setErrors(0);
+                setStartTime(null);
+                startTimeRef.current = null;
+                setCharsWithErrors({});
+                setIsHoldingRequiredKey(false);
+                setPhase('typing');
+            } else {
+                setPhase('menu');
+            }
+            return;
+        }
+        startLesson(lessonId);
+    };
+
     const handlePlayReplay = (attempt) => {
         setReplayData(attempt);
         setPhase('replay');
@@ -2300,9 +2457,11 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
                         </div>
                         {/* Botón Sonido global */}
                         <button 
+                            type="button"
                             onClick={() => setSoundMuted(!soundMuted)}
                             className={`p-3 rounded-full border transition-all ${!soundMuted ? 'bg-blue-50 text-blue-600 border-blue-200' : 'bg-gray-100 text-gray-400'}`}
                             title={soundMuted ? "Activar Sonido" : "Silenciar"}
+                            aria-label={soundMuted ? "Activar sonido de teclas" : "Silenciar sonido de teclas"}
                         >
                             {soundMuted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
                         </button>
@@ -2422,17 +2581,28 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
                                             centerEl = <Keyboard className="w-9 h-9 text-slate-500" />;
                                         }
 
+                                        const handleOpenCard = () => {
+                                            if (completed) {
+                                                const latestAttempt = attempts[attempts.length - 1];
+                                                setLessonId(l.id);
+                                                setMetrics(latestAttempt);
+                                                setPhase('results');
+                                            } else {
+                                                startLesson(l.id);
+                                            }
+                                        };
+
                                         return (
                                             <div 
                                                 key={l.id}
-                                                onClick={() => {
-                                                    if (completed) {
-                                                        const latestAttempt = attempts[attempts.length - 1];
-                                                        setLessonId(l.id);
-                                                        setMetrics(latestAttempt);
-                                                        setPhase('results');
-                                                    } else {
-                                                        startLesson(l.id);
+                                                role="button"
+                                                tabIndex={0}
+                                                aria-label={`Lección ${l.id}: ${l.title}${completed ? ' (Completada)' : ''}`}
+                                                onClick={handleOpenCard}
+                                                onKeyDown={(e) => {
+                                                    if (e.key === 'Enter' || e.key === ' ') {
+                                                        e.preventDefault();
+                                                        handleOpenCard();
                                                     }
                                                 }}
                                                 className={`
@@ -2469,15 +2639,11 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
                                                                 ))}
                                                             </div>
                                                         ) : (
-                                                            <button 
-                                                                onClick={(e) => {
-                                                                    e.stopPropagation();
-                                                                    startLesson(l.id);
-                                                                }}
-                                                                className="text-[10px] text-blue-600 font-bold opacity-0 group-hover:opacity-100 transition-opacity"
+                                                            <span 
+                                                                className="text-[10px] text-blue-600 font-bold opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity"
                                                             >
                                                                 ENTRENAR
-                                                            </button>
+                                                            </span>
                                                         )}
                                                     </div>
                                                 </div>
@@ -2494,8 +2660,15 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
             {phase === 'intro' && (
                 <div 
                     ref={containerRef}
+                    data-typing-container="true"
                     tabIndex="0"
                     onKeyDown={handleIntroKeyDown}
+                    onFocus={() => setIsFocusLost(false)}
+                    onBlur={(e) => {
+                        if (!e.currentTarget.contains(e.relatedTarget)) {
+                            setIsFocusLost(true);
+                        }
+                    }}
                     className="w-full focus:outline-none flex flex-col items-center py-10 px-8 transition-colors rounded-xl bg-white shadow-sm border border-gray-200"
                 >
                     {/* Header */}
@@ -2509,7 +2682,25 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
                                     <Volume2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
                                 )}
                                 <div 
-                                    onClick={() => setSoundMuted(!soundMuted)}
+                                    role="switch"
+                                    aria-checked={!soundMuted}
+                                    aria-label={soundMuted ? "Activar sonido de teclas" : "Silenciar teclas"}
+                                    tabIndex={0}
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        setSoundMuted(!soundMuted);
+                                        containerRef.current?.focus();
+                                        setIsFocusLost(false);
+                                    }}
+                                    onKeyDown={(e) => {
+                                        if (e.key === 'Enter' || e.key === ' ') {
+                                            e.preventDefault();
+                                            e.stopPropagation();
+                                            setSoundMuted(!soundMuted);
+                                            containerRef.current?.focus();
+                                            setIsFocusLost(false);
+                                        }
+                                    }}
                                     className="relative w-8 h-4.5 rounded-full transition-colors cursor-pointer flex items-center border border-transparent"
                                     style={{ backgroundColor: !soundMuted ? '#3b82f6' : '#cbd5e1' }}
                                     title={soundMuted ? "Activar sonido de teclas" : "Silenciar teclas"}
@@ -2520,9 +2711,18 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
                                     ></div>
                                 </div>
                             </div>
-                            <button onClick={() => { setStartTime(null); startTimeRef.current = null; setIsHoldingRequiredKey(false); setPhase('menu'); }} className="hover:text-red-500 font-semibold cursor-pointer">Abandonar</button>
+                            <button type="button" onClick={() => { setStartTime(null); startTimeRef.current = null; setIsHoldingRequiredKey(false); setPhase('menu'); }} className="hover:text-red-500 font-semibold cursor-pointer">Abandonar</button>
                         </div>
                     </div>
+
+                    {isFocusLost && (
+                        <div
+                            onClick={() => containerRef.current?.focus()}
+                            className="mb-4 px-3 py-1.5 bg-amber-50 border border-amber-200 text-amber-800 text-xs font-medium rounded-lg cursor-pointer select-none"
+                        >
+                            El área de práctica perdió el foco. Haz clic aquí para continuar tecleando.
+                        </div>
+                    )}
 
                     {/* Step descriptions */}
                     <div className="text-center max-w-2xl mx-auto mb-8 min-h-[90px] flex flex-col justify-center items-center">
@@ -2568,9 +2768,16 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
             {phase === 'typing' && (
                 <div 
                     ref={containerRef}
+                    data-typing-container="true"
                     tabIndex="0"
                     onKeyDown={handleKeyDown}
                     onKeyUp={handleKeyUp}
+                    onFocus={() => setIsFocusLost(false)}
+                    onBlur={(e) => {
+                        if (!e.currentTarget.contains(e.relatedTarget)) {
+                            setIsFocusLost(true);
+                        }
+                    }}
                     className="w-full focus:outline-none flex flex-col items-center py-6 px-8 transition-colors rounded-xl bg-white shadow-sm border border-gray-200 relative"
                 >
                     {/* Hold key overlay for Lesson 16, 17, 31, 32, 47 and 48 */}
@@ -2600,7 +2807,25 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
                                         <Volume2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
                                     )}
                                     <div 
-                                        onClick={() => setSoundMuted(!soundMuted)}
+                                        role="switch"
+                                        aria-checked={!soundMuted}
+                                        aria-label={soundMuted ? "Activar sonido de teclas" : "Silenciar teclas"}
+                                        tabIndex={0}
+                                        onClick={(e) => {
+                                            e.stopPropagation();
+                                            setSoundMuted(!soundMuted);
+                                            containerRef.current?.focus();
+                                            setIsFocusLost(false);
+                                        }}
+                                        onKeyDown={(e) => {
+                                            if (e.key === 'Enter' || e.key === ' ') {
+                                                e.preventDefault();
+                                                e.stopPropagation();
+                                                setSoundMuted(!soundMuted);
+                                                containerRef.current?.focus();
+                                                setIsFocusLost(false);
+                                            }
+                                        }}
                                         className="relative w-8 h-4.5 rounded-full transition-colors cursor-pointer flex items-center border border-transparent"
                                         style={{ backgroundColor: !soundMuted ? '#3b82f6' : '#cbd5e1' }}
                                         title={soundMuted ? "Activar sonido de teclas" : "Silenciar teclas"}
@@ -2617,7 +2842,25 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
                                     <Users className={`w-3.5 h-3.5 ${ambientEnabled ? 'text-indigo-600 dark:text-indigo-400' : 'text-gray-400'}`} />
                                     <span className="text-[10px] text-gray-500 dark:text-gray-400 font-semibold">Sala</span>
                                     <div 
-                                        onClick={() => setAmbientEnabled(!ambientEnabled)}
+                                        role="switch"
+                                        aria-checked={ambientEnabled}
+                                        aria-label={ambientEnabled ? "Desactivar ruido ambiental de sala de examen" : "Activar ruido ambiental de sala de examen"}
+                                        tabIndex={0}
+                                        onClick={(e) => {
+                                            e.stopPropagation();
+                                            setAmbientEnabled(!ambientEnabled);
+                                            containerRef.current?.focus();
+                                            setIsFocusLost(false);
+                                        }}
+                                        onKeyDown={(e) => {
+                                            if (e.key === 'Enter' || e.key === ' ') {
+                                                e.preventDefault();
+                                                e.stopPropagation();
+                                                setAmbientEnabled(!ambientEnabled);
+                                                containerRef.current?.focus();
+                                                setIsFocusLost(false);
+                                            }
+                                        }}
                                         className="relative w-8 h-4.5 rounded-full transition-colors cursor-pointer flex items-center border border-transparent"
                                         style={{ backgroundColor: ambientEnabled ? '#6366f1' : '#cbd5e1' }}
                                         title={ambientEnabled ? "Desactivar ruido ambiental" : "Activar ruido ambiental (sala examen)"}
@@ -2632,14 +2875,46 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
                                 {/* Controles de Tamaño de Letra */}
                                 <div className="flex items-center space-x-1">
                                     <button 
-                                        onClick={() => setFontSizeClass(prev => prev === 'text-3xl' ? 'text-2xl' : 'text-lg')}
+                                        type="button"
+                                        aria-label="Reducir tamaño de letra"
+                                        onClick={(e) => {
+                                            e.stopPropagation();
+                                            setFontSizeClass(prev => prev === 'text-3xl' ? 'text-2xl' : 'text-lg');
+                                            containerRef.current?.focus();
+                                            setIsFocusLost(false);
+                                        }}
+                                        onKeyDown={(e) => {
+                                            if (e.key === 'Enter' || e.key === ' ') {
+                                                e.preventDefault();
+                                                e.stopPropagation();
+                                                setFontSizeClass(prev => prev === 'text-3xl' ? 'text-2xl' : 'text-lg');
+                                                containerRef.current?.focus();
+                                                setIsFocusLost(false);
+                                            }
+                                        }}
                                         className="p-1 text-gray-500 hover:text-blue-600 rounded text-xs font-bold"
                                         title="Reducir letra"
                                     >
                                         A-
                                     </button>
                                     <button 
-                                        onClick={() => setFontSizeClass(prev => prev === 'text-lg' ? 'text-2xl' : 'text-3xl')}
+                                        type="button"
+                                        aria-label="Agrandar tamaño de letra"
+                                        onClick={(e) => {
+                                            e.stopPropagation();
+                                            setFontSizeClass(prev => prev === 'text-lg' ? 'text-2xl' : 'text-3xl');
+                                            containerRef.current?.focus();
+                                            setIsFocusLost(false);
+                                        }}
+                                        onKeyDown={(e) => {
+                                            if (e.key === 'Enter' || e.key === ' ') {
+                                                e.preventDefault();
+                                                e.stopPropagation();
+                                                setFontSizeClass(prev => prev === 'text-lg' ? 'text-2xl' : 'text-3xl');
+                                                containerRef.current?.focus();
+                                                setIsFocusLost(false);
+                                            }
+                                        }}
                                         className="p-1 text-gray-500 hover:text-blue-600 rounded text-xs font-bold"
                                         title="Agrandar letra"
                                     >
@@ -2647,26 +2922,25 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
                                     </button>
                                 </div>
                             </div>
-                            <button onClick={() => { setStartTime(null); startTimeRef.current = null; setIsHoldingRequiredKey(false); setPhase('menu'); }} className="hover:text-red-500 font-semibold cursor-pointer">Abandonar</button>
+                            <button type="button" onClick={() => { setStartTime(null); startTimeRef.current = null; setIsHoldingRequiredKey(false); setPhase('menu'); }} className="hover:text-red-500 font-semibold cursor-pointer">Abandonar</button>
                         </div>
                     </div>
 
-                    <div className={`w-full p-6 bg-slate-50 rounded-xl border border-gray-150 font-mono ${fontSizeClass} tracking-wide leading-relaxed text-center mb-6 select-none focus:outline-none shadow-inner whitespace-pre-wrap break-all`}>
-                        {lesson.text.split('').map((char, index) => {
-                            let charClass = "text-gray-400";
-                            const hasError = charsWithErrors[index];
-                            if (index < typedCount) {
-                                charClass = hasError ? "text-red-600 bg-red-100 font-semibold border-b border-red-400" : "text-green-600 bg-green-50";
-                            } else if (index === typedCount) {
-                                charClass = "text-white bg-blue-600 px-1 rounded animate-pulse";
-                            }
-                            return (
-                                <span key={index} className={`${charClass} transition-colors duration-100 px-0.5 mx-[1px] rounded`}>
-                                    {char === ' ' ? '␣' : char}
-                                </span>
-                            );
-                        })}
-                    </div>
+                    {isFocusLost && (
+                        <div
+                            onClick={() => containerRef.current?.focus()}
+                            className="mb-3 px-3 py-1.5 bg-amber-50 border border-amber-200 text-amber-800 text-xs font-medium rounded-lg cursor-pointer select-none"
+                        >
+                            El área de práctica perdió el foco. Haz clic aquí para continuar escribiendo.
+                        </div>
+                    )}
+
+                    <TrainingCharStream
+                        text={lesson.text}
+                        typedCount={typedCount}
+                        charsWithErrors={charsWithErrors}
+                        fontSizeClass={fontSizeClass}
+                    />
 
                     <div className="text-sm text-gray-500 mb-2 font-medium">
                         {(lessonId === 16 || lessonId === 17 || lessonId === 31 || lessonId === 32 || lessonId === 47 || lessonId === 48) ? (
@@ -2703,7 +2977,7 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
                     <div className="w-full">
                         <TrainingResultsUI 
                             metrics={metrics} 
-                            onRetry={() => startLesson(lessonId)} 
+                            onRetry={handleRetryLesson} 
                             onNext={() => {
                                 const currentIndex = TRAINING_LESSONS.findIndex(l => l.id === lessonId);
                                 if (currentIndex !== -1 && currentIndex + 1 < TRAINING_LESSONS.length) {
@@ -2722,7 +2996,9 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
                             setEndIndex={setEndIndex}
                             filteredAttempts={filteredAttempts}
                         />
-                        <EvolutionCharts filteredAttempts={filteredAttempts} theme={theme} />
+                        <Suspense fallback={<ChartsLoadingFallback />}>
+                            <EvolutionCharts filteredAttempts={filteredAttempts} theme={theme} />
+                        </Suspense>
                     </div>
                 </ErrorBoundary>
             )}
@@ -2784,10 +3060,21 @@ const Entrenamiento = ({ history: rawHistory, onAddHistory, theme }) => {
 // ==========================================
 // 5. CARGA PEREZOSA - PREPARACIÓN TEÓRICA
 // ==========================================
+function ChartsLoadingFallback() {
+    return (
+        <div className="w-full bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-2xl p-8 mt-8 shadow-sm flex flex-col items-center justify-center min-h-[220px] motion-safe:animate-pulse">
+            <div className="w-9 h-9 rounded-full border-4 border-blue-200 dark:border-blue-900 border-t-blue-600 dark:border-t-blue-400 motion-safe:animate-spin mb-3" />
+            <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+                Cargando gráficos de evolución...
+            </p>
+        </div>
+    );
+}
+
 function TheoryLoadingFallback() {
     return (
-        <div className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-12 shadow-sm flex flex-col items-center justify-center min-h-[360px] animate-pulse">
-            <div className="w-12 h-12 rounded-full border-4 border-blue-200 dark:border-blue-900 border-t-blue-600 dark:border-t-blue-400 animate-spin mb-4" />
+        <div className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-12 shadow-sm flex flex-col items-center justify-center min-h-[360px] motion-safe:animate-pulse">
+            <div className="w-12 h-12 rounded-full border-4 border-blue-200 dark:border-blue-900 border-t-blue-600 dark:border-t-blue-400 motion-safe:animate-spin mb-4" />
             <h3 className="text-base font-semibold text-slate-800 dark:text-slate-100">
                 Cargando Preparación Teórica...
             </h3>

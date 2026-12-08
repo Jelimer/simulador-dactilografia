@@ -20,34 +20,38 @@ const __dirname = path.dirname(__filename);
 const TIERS = [
     {
         name: 'Tier 1: Cobertura Funcional',
-        description: 'Persistencia de 6 claves, motor judicial, backspace y 86 lecciones',
+        description: 'Persistencia de 6 claves, motor judicial, modo estricto, 86 lecciones, audio/TTS y sanitizador',
         files: [
             'tier1-functional/test-storage-keys.test.js',
             'tier1-functional/test-judicial-evaluator.test.js',
             'tier1-functional/test-strict-mode.test.js',
             'tier1-functional/test-training-lessons.test.js',
             'tier1-functional/test-array-returns-and-completion-flows.test.js',
-            'tier1-functional/test-evolution-charts-redesign.test.js'
+            'tier1-functional/test-evolution-charts-redesign.test.js',
+            'tier1-functional/test-audio-and-tts.test.js',
+            'tier1-functional/test-typing-metrics-and-sanitizer.test.js'
         ]
     },
     {
         name: 'Tier 2: Casos de Borde y Resiliencia',
-        description: 'JSON corrupto (fix crash 604), cuota 5MB llena, textos vacíos y acentos',
+        description: 'JSON corrupto, cuota 5MB, textos vacíos, acentos, ErrorBoundary y endurecimiento TTS/Storage',
         files: [
             'tier2-edge-cases/test-corrupt-storage.test.js',
             'tier2-edge-cases/test-quota-exceeded.test.js',
             'tier2-edge-cases/test-empty-texts.test.js',
             'tier2-edge-cases/test-special-chars.test.js',
-            'tier2-edge-cases/test-error-boundary.test.js'
+            'tier2-edge-cases/test-error-boundary.test.js',
+            'tier2-edge-cases/test-tts-api-and-storage-hardening.test.js'
         ]
     },
     {
         name: 'Tier 3: Interacciones Cruzadas',
-        description: 'Nombre en actas, persistencia cruzada de alias e historial multi-sesión',
+        description: 'Nombre en actas, alias, historial multi-sesión y SSR PreparacionTeorica',
         files: [
             'tier3-interactions/test-candidate-acta.test.js',
             'tier3-interactions/test-custom-texts-sync.test.js',
-            'tier3-interactions/test-history-accumulation.test.js'
+            'tier3-interactions/test-history-accumulation.test.js',
+            'tier3-interactions/test-preparacion-teorica-ssr.test.js'
         ]
     },
     {
